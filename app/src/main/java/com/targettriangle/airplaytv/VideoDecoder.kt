@@ -81,7 +81,7 @@ class VideoDecoder(
 
     private fun logStats() {
         val now = System.nanoTime()
-        if (now - stats.since < 2_000_000_000L) return
+        if (!BuildConfig.DEBUG || now - stats.since < 2_000_000_000L) return
         with(stats) {
             Log.i(TAG, "2s: received=$received queued=$queued rendered=$rendered noInputBuffer=$noInput " +
                     "waitingForKeyFrame=$skipped overflowDropped=$overflow late=$late droppedToCatchUp=$dropped avDelayMs=${AvClock.delayUs / 1000}")

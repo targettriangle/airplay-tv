@@ -205,7 +205,7 @@ class AudioPlayer {
 
     private fun logAudio(aheadUs: Long, pendingUs: Long) {
         val now = System.nanoTime()
-        if (now - lastAudioLog < 2_000_000_000L) return
+        if (!BuildConfig.DEBUG || now - lastAudioLog < 2_000_000_000L) return
         lastAudioLog = now
         Log.i(TAG, "audio-only: due in ${aheadUs / 1000} ms, in output ${pendingUs / 1000} ms, " +
                 "queued ${queue.size}, overflowed $overflowed, droppedLate $stats")
@@ -229,7 +229,10 @@ class AudioPlayer {
                 return
             }
         } else if (target != null) {
-            val early = target - (AvClock.nowUs() + pendingUs(t))
+            // Mirroring: only our own buffer counts. The TV's output latency (~190 ms on a
+            // Panasonic) is its A/V-sync delay matching its own picture processing, which delays
+            // the mirrored picture just as much; adding it again would put sound behind.
+            val early = target - (AvClock.nowUs() + bufferedUs(t))
             val nowUs = AvClock.nowUs()
             if (early < -LATE_TOLERANCE_US) lastLateUs = nowUs
             else if (nowUs - lastLateUs > 5_000_000L && AvClock.lessDelay(20_000L)) {

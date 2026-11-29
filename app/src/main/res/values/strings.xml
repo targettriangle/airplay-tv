@@ -1,10 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">AirPlay Receiver</string>
-    <string name="ready">Ready for AirPlay\n\nOn your iPhone, iPad or Mac open Control Center → Screen Mirroring and pick “%1$s”.\n\n%2$s</string>
+    <string name="app_name">Mirror Receiver</string>
+    <string name="ready">Ready for screen mirroring\n\nOn your iPhone, iPad or Mac open Control Center → Screen Mirroring and pick “%1$s”.\n\n%2$s</string>
     <string name="connecting">Connecting to %1$s…</string>
     <string name="playing_audio">Playing audio from %1$s</string>
     <string name="failed">Could not start the AirPlay receiver (error %1$d). Check the network connection.</string>
     <string name="service_running">Ready for AirPlay mirroring and audio</string>
     <string name="overlay_hint">To open automatically when you start mirroring, allow “Display over other apps” for this app in Settings → Apps → Special app access.</string>
+    <string name="settings">Settings</string>
+    <string name="allow_auto_open">Allow opening automatically</string>
+    <string name="enter_pin">Enter this code on %1$s</string>
+    <string name="pairing">A device is connecting</string>
+    <string name="overlay_unavailable">This TV has no settings screen for that permission. From a computer, run:\nadb shell appops set %1$s SYSTEM_ALERT_WINDOW allow</string>
+    <string name="settings_title">Receiver settings</string>
+    <string name="setting_name">Name: %1$s</string>
+    <string name="setting_pin">Require a code for new devices: %1$s</string>
+    <string name="setting_resolution">Mirroring quality: %1$s</string>
+    <string name="setting_h265">H.265 video: %1$s</string>
+    <string name="setting_casting">Video casting from apps: %1$s</string>
+    <string name="setting_overlay">Open automatically when mirroring starts: %1$s</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
+    <string name="rename">Receiver name</string>
+    <string name="ok">OK</string>
+    <string name="cancel">Cancel</string>
+    <string name="privacy">Privacy: this app sends nothing anywhere. Streams go directly from your device to this TV.</string>
 </resources>

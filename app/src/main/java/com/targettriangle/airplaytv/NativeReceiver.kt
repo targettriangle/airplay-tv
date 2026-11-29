@@ -51,6 +51,7 @@ interface ReceiverListener {
 object NativeReceiver {
     init {
         System.loadLibrary("airplaytv")
+        nativeSetDebug(BuildConfig.DEBUG)
     }
 
     /** Returns the listening port, or a negative error code. */
@@ -83,4 +84,6 @@ object NativeReceiver {
     @JvmStatic private external fun nativeStop()
 
     @JvmStatic private external fun nativeDisconnect()
+
+    @JvmStatic private external fun nativeSetDebug(debug: Boolean)
 }

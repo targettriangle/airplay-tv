@@ -35,6 +35,7 @@ static jmethodID m_onLog, m_onConnections, m_onVideoFormat, m_onVideoFrame, m_on
         m_onVideoFlush, m_onAudioFormat, m_onAudioCompressed, m_onAudioPcm, m_onAudioFlush,
         m_onVolume, m_onClient, m_onPin, m_onVideoPlay, m_onVideoScrub, m_onVideoRate, m_onVideoStop,
         m_onPlaylistRemove, m_playbackInfo, m_onMetadata, m_onCoverArt;
+static int g_debug = 1;           /* release builds log warnings and errors only */
 static int g_pin_mode;            /* 0: open, 1: on-screen PIN on first pairing */
 static char g_lang[16] = "en";    /* raop_set_lang keeps the pointer */
 
@@ -535,7 +536,7 @@ Java_com_targettriangle_airplaytv_NativeReceiver_nativeStart(JNIEnv *env, jclass
     g_raop = raop_init(&cbs);
     if (!g_raop) { LOGE("raop_init failed"); rc = -3; goto done; }
     raop_set_log_callback(g_raop, cb_log, NULL);
-    raop_set_log_level(g_raop, LOGGER_INFO);
+    raop_set_log_level(g_raop, g_debug ? LOGGER_INFO : LOGGER_WARNING);
     if (raop_init2(g_raop, 1 /* nohold: a new client takes over */, device_id, keyfile)) {
         LOGE("raop_init2 failed");
         free(g_raop);
@@ -591,4 +592,10 @@ Java_com_targettriangle_airplaytv_NativeReceiver_nativeDisconnect(JNIEnv *env, j
         raop_remove_known_connections(g_raop);
     }
     pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_com_targettriangle_airplaytv_NativeReceiver_nativeSetDebug(JNIEnv *env, jclass clazz, jboolean debug) {
+    (void) env; (void) clazz;
+    g_debug = debug ? 1 : 0;
 }

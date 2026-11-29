@@ -5,11 +5,17 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.content.ActivityNotFoundException
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -23,6 +29,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverUi {
     private lateinit var idle: View
     private lateinit var status: TextView
     private lateinit var title: TextView
+    private lateinit var pin: TextView
+    private lateinit var cover: ImageView
+    private lateinit var allow: Button
+    private var sawPin = false
+    private var mirroring = false
 
     private var forStream = false
     private var sawMirroring = false
@@ -39,6 +50,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverUi {
         idle = findViewById(R.id.idle)
         status = findViewById(R.id.status)
         title = findViewById(R.id.title)
+        pin = findViewById(R.id.pin)
+        cover = findViewById(R.id.cover)
+        allow = findViewById(R.id.allow)
+        findViewById<Button>(R.id.settings).apply {
+            setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
+            requestFocus()
+        }
+        allow.setOnClickListener { requestOverlayPermission() }
         surfaceView.holder.addCallback(this)
         forStream = intent.getBooleanExtra(EXTRA_FOR_STREAM, false)
         if (forStream) wakeForStream()
@@ -69,6 +88,26 @@ class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverUi {
     override fun onStart() {
         super.onStart()
         attach()
+        allow.visibility = if (canAutoOpen(this)) View.GONE else View.VISIBLE
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && mirroring) {
+            // Back during mirroring ends it (the sender sees the connection drop).
+            attached?.disconnectClients()
+            finish()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun requestOverlayPermission() {
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        } catch (e: ActivityNotFoundException) {
+            // Many TVs have no screen for this; it can still be granted over adb.
+            status.text = getString(R.string.overlay_unavailable, packageName)
+        }
     }
 
     override fun onStop() {
@@ -117,8 +156,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverUi {
     // ---- ReceiverUi (main thread) --------------------------------------------------------
 
     override fun onState(state: ReceiverState) {
-        title.text = state.name
+        mirroring = state.mirroring
+        title.text = state.nowPlaying?.title ?: state.name
+        pin.visibility = if (state.pin != null) View.VISIBLE else View.GONE
+        pin.text = state.pin ?: ""
+        if (state.pin != null) sawPin = true
+        val art = state.coverArt?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        if (art != null) cover.setImageBitmap(art) else cover.setImageResource(R.drawable.icon)
+        cover.layoutParams = cover.layoutParams.apply {
+            val px = (resources.displayMetrics.density * (if (art != null) 240 else 96)).toInt()
+            width = px; height = px
+        }
         status.text = when {
+            state.pin != null -> getString(R.string.enter_pin, state.client ?: getString(R.string.pairing))
+            state.nowPlaying != null && state.playingAudio ->
+                listOfNotNull(state.nowPlaying.artist, state.nowPlaying.album).joinToString(" — ")
+                    .ifEmpty { getString(R.string.playing_audio, state.client ?: "AirPlay") }
             !state.running -> getString(R.string.failed, state.error)
             state.mirroring -> getString(R.string.connecting, state.client ?: "AirPlay")
             state.playingAudio -> getString(R.string.playing_audio, state.client ?: "AirPlay")
@@ -130,7 +183,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverUi {
         } else {
             showIdle(true)
             // Opened for a stream that has now ended: go back to whatever was on before.
-            if (forStream && sawMirroring) finish()
+            if (forStream && state.pin == null && (sawMirroring || sawPin)) finish()
         }
     }
 
@@ -145,7 +198,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverUi {
     }
 
     private fun overlayHint(): String =
-        if (Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this)) "\n\n" + getString(R.string.overlay_hint) else ""
+        if (!canAutoOpen(this)) "\n\n" + getString(R.string.overlay_hint) else ""
 
     private fun showIdle(show: Boolean) {
         idle.visibility = if (show) View.VISIBLE else View.GONE
@@ -173,5 +226,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverUi {
 
     companion object {
         const val EXTRA_FOR_STREAM = "for_stream"
+
+        /** The service may bring screens to the front (needs "display over other apps" on 10+). */
+        fun canAutoOpen(context: android.content.Context) =
+            Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(context)
     }
 }
