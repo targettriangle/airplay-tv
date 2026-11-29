@@ -74,6 +74,7 @@ class AudioPlayer {
 
     private fun offer(p: Packet) {
         if (!queue.offer(p)) {
+            overflowed++
             queue.poll() // drop the oldest packet rather than build latency
             queue.offer(p)
         }
@@ -199,6 +200,16 @@ class AudioPlayer {
     private var lateRun = 0
     private var lateMinUs = Long.MAX_VALUE
     private val timestamp = AudioTimestamp()
+    @Volatile private var overflowed = 0
+    private var lastAudioLog = 0L
+
+    private fun logAudio(aheadUs: Long, pendingUs: Long) {
+        val now = System.nanoTime()
+        if (now - lastAudioLog < 2_000_000_000L) return
+        lastAudioLog = now
+        Log.i(TAG, "audio-only: due in ${aheadUs / 1000} ms, in output ${pendingUs / 1000} ms, " +
+                "queued ${queue.size}, overflowed $overflowed, droppedLate $stats")
+    }
     private var stats = 0
 
     /** Writes PCM so that it leaves the speaker at its target time. */
@@ -208,6 +219,7 @@ class AudioPlayer {
         val target = if (absolute) timeUs.takeIf { it > 0 } else AvClock.presentAtUs(timeUs)
         if (target != null && absolute) {
             val early = target - (AvClock.nowUs() + pendingUs(t))
+            logAudio(target - AvClock.nowUs(), pendingUs(t))
             if (early > EARLY_TOLERANCE_US) {
                 try { Thread.sleep(minOf(early, 500_000L) / 1000) } catch (_: InterruptedException) { return }
             } else if (early < -LATE_TOLERANCE_US) {
@@ -266,7 +278,8 @@ class AudioPlayer {
     companion object {
         private const val TAG = "AudioPlayer"
         private const val RATE = 44100
-        private const val QUEUE_SIZE = 128
+        // Audio-only AirPlay arrives ~2 s ahead of its play time and waits here: hold ~8 s.
+        private const val QUEUE_SIZE = 1024
         private const val EARLY_TOLERANCE_US = 15_000L
         private const val LATE_TOLERANCE_US = 40_000L
         private const val LATE_RUN = 10
