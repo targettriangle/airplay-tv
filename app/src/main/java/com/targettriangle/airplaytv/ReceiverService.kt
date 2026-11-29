@@ -275,12 +275,12 @@ class ReceiverService : Service(), ReceiverListener {
         publish(state.copy(playingAudio = true))
     }
 
-    override fun onAudioCompressed(data: ByteArray, ptsUs: Long) {
-        audio?.submitCompressed(data, ptsUs)
+    override fun onAudioCompressed(data: ByteArray, ptsUs: Long, playAtUs: Long) {
+        audio?.submitCompressed(data, ptsUs, playAtUs)
     }
 
-    override fun onAudioPcm(data: ByteArray, ptsUs: Long) {
-        audio?.submitPcm(data, ptsUs)
+    override fun onAudioPcm(data: ByteArray, ptsUs: Long, playAtUs: Long) {
+        audio?.submitPcm(data, ptsUs, playAtUs)
     }
 
     override fun onAudioFlush() {

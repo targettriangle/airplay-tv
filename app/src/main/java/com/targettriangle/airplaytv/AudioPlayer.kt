@@ -17,7 +17,12 @@ import java.util.concurrent.TimeUnit
  * already-decoded PCM. 44.1 kHz stereo 16-bit throughout.
  */
 class AudioPlayer {
-    private class Packet(val data: ByteArray, val compressed: Boolean, val senderUs: Long)
+    /**
+     * timeUs is either a sender-clock timestamp, presented via [AvClock] (mirroring: audio
+     * follows the video clock), or, when [absolute], a local System.nanoTime() microsecond
+     * deadline from AirPlay's clock sync (audio-only: the phone delays its own video to match).
+     */
+    private class Packet(val data: ByteArray, val compressed: Boolean, val timeUs: Long, val absolute: Boolean)
 
     private val queue = ArrayBlockingQueue<Packet>(QUEUE_SIZE)
     @Volatile private var running = true
@@ -41,14 +46,14 @@ class AudioPlayer {
         queue.clear()
     }
 
-    fun submitCompressed(data: ByteArray, senderUs: Long) {
-        AvClock.onAudio(senderUs)
-        offer(Packet(data, true, senderUs))
-    }
+    fun submitCompressed(data: ByteArray, senderUs: Long, playAtUs: Long) = submit(data, true, senderUs, playAtUs)
 
-    fun submitPcm(data: ByteArray, senderUs: Long) {
+    fun submitPcm(data: ByteArray, senderUs: Long, playAtUs: Long) = submit(data, false, senderUs, playAtUs)
+
+    private fun submit(data: ByteArray, compressed: Boolean, senderUs: Long, playAtUs: Long) {
         AvClock.onAudio(senderUs)
-        offer(Packet(data, false, senderUs))
+        val absolute = playAtUs > 0 && !AvClock.videoActive()
+        offer(Packet(data, compressed, if (absolute) playAtUs else senderUs, absolute))
     }
 
     fun flush() {
@@ -91,7 +96,8 @@ class AudioPlayer {
                 }
                 val p = queue.poll(20, TimeUnit.MILLISECONDS)
                 if (p != null) {
-                    if (p.compressed) decode(p.data, p.senderUs) else write(p.data, p.data.size, p.senderUs)
+                    absoluteMode = p.absolute
+                    if (p.compressed) decode(p.data, p.timeUs) else write(p.data, p.data.size, p.timeUs, p.absolute)
                 }
                 drain()
             }
@@ -178,7 +184,7 @@ class AudioPlayer {
                     if (pcmScratch.size < info.size) pcmScratch = ByteArray(info.size)
                     out.position(info.offset)
                     out.get(pcmScratch, 0, info.size)
-                    write(pcmScratch, info.size, info.presentationTimeUs)
+                    write(pcmScratch, info.size, info.presentationTimeUs, absoluteMode)
                 }
                 c.releaseOutputBuffer(index, false)
             }
@@ -187,18 +193,37 @@ class AudioPlayer {
         }
     }
 
+    @Volatile private var absoluteMode = false
+    private var lastLateUs = 0L
     private var framesWritten = 0L
     private var lateRun = 0
     private var lateMinUs = Long.MAX_VALUE
     private val timestamp = AudioTimestamp()
+    private var stats = 0
 
-    /** Writes PCM so that it leaves the speaker at the time [AvClock] gives for [senderUs]. */
-    private fun write(pcm: ByteArray, size: Int, senderUs: Long) {
+    /** Writes PCM so that it leaves the speaker at its target time. */
+    private fun write(pcm: ByteArray, size: Int, timeUs: Long, absolute: Boolean) {
         ensureTrack()
         val t = track ?: return
-        val target = AvClock.presentAtUs(senderUs)
-        if (target != null) {
+        val target = if (absolute) timeUs.takeIf { it > 0 } else AvClock.presentAtUs(timeUs)
+        if (target != null && absolute) {
             val early = target - (AvClock.nowUs() + pendingUs(t))
+            if (early > EARLY_TOLERANCE_US) {
+                try { Thread.sleep(minOf(early, 500_000L) / 1000) } catch (_: InterruptedException) { return }
+            } else if (early < -LATE_TOLERANCE_US) {
+                // Past its deadline: the phone is already showing this moment. Skip it to catch up.
+                stats++
+                if (stats % 50 == 1) Log.i(TAG, "audio-only: dropped late audio (${-early / 1000} ms late)")
+                return
+            }
+        } else if (target != null) {
+            val early = target - (AvClock.nowUs() + pendingUs(t))
+            val nowUs = AvClock.nowUs()
+            if (early < -LATE_TOLERANCE_US) lastLateUs = nowUs
+            else if (nowUs - lastLateUs > 5_000_000L && AvClock.lessDelay(20_000L)) {
+                lastLateUs = nowUs
+                Log.i(TAG, "audio keeping up: A/V delay now ${AvClock.delayUs / 1000} ms")
+            }
             if (early > EARLY_TOLERANCE_US) {
                 lateRun = 0; lateMinUs = Long.MAX_VALUE
                 try { Thread.sleep(minOf(early, 500_000L) / 1000) } catch (_: InterruptedException) { return }

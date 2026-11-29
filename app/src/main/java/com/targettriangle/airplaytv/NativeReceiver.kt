@@ -11,9 +11,13 @@ interface ReceiverListener {
     fun onVideoFlush()
     /** ct: 2 = ALAC (decoded natively, arrives as PCM), 4 = AAC-LC, 8 = AAC-ELD. */
     fun onAudioFormat(ct: Int, samplesPerFrame: Int)
-    fun onAudioCompressed(data: ByteArray, ptsUs: Long)
+    /**
+     * ptsUs: sender clock. playAtUs: when the sender wants it out of the speaker, in
+     * System.nanoTime() microseconds (from AirPlay's clock sync), or 0 if not known yet.
+     */
+    fun onAudioCompressed(data: ByteArray, ptsUs: Long, playAtUs: Long)
     /** 44.1 kHz, stereo, 16-bit little-endian PCM. */
-    fun onAudioPcm(data: ByteArray, ptsUs: Long)
+    fun onAudioPcm(data: ByteArray, ptsUs: Long, playAtUs: Long)
     fun onAudioFlush()
     /** Linear gain 0..1. */
     fun onVolume(gain: Float)

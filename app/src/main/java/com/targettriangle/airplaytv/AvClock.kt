@@ -23,6 +23,9 @@ object AvClock {
 
     fun nowUs() = System.nanoTime() / 1000
 
+    /** Mirroring video arrived recently: audio follows the shared video clock. */
+    fun videoActive() = nowUs() - lastVideoLocalUs < 2_000_000L
+
     /** Call for each video frame on arrival. */
     @Synchronized fun onVideo(senderUs: Long) {
         val now = nowUs()
@@ -52,6 +55,13 @@ object AvClock {
     /** Audio could not get out in time: everything waits [extraUs] longer from now on. */
     @Synchronized fun needMoreDelay(extraUs: Long) {
         delayUs = (delayUs + extraUs).coerceAtMost(MAX_DELAY_US)
+    }
+
+    /** Audio has kept up comfortably for a while: give back some delay (latency). */
+    @Synchronized fun lessDelay(stepUs: Long): Boolean {
+        if (delayUs <= MIN_DELAY_US) return false
+        delayUs = (delayUs - stepUs).coerceAtLeast(MIN_DELAY_US)
+        return true
     }
 
     @Synchronized fun reset() {

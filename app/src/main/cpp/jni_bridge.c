@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <stdarg.h>
+#include <time.h>
 
 #include "raop.h"
 #include "dnssd.h"
@@ -108,6 +109,30 @@ static void send_bytes(jmethodID m, const void *data, int len, jlong pts) {
 
 static jlong ntp_to_us(uint64_t ntp_ns) {
     return (jlong) (ntp_ns / 1000);
+}
+
+/* UxPlay's "local" times are CLOCK_REALTIME ns; Java's System.nanoTime() is CLOCK_MONOTONIC. */
+static jlong realtime_ns_to_monotonic_us(uint64_t realtime_ns) {
+    if (!realtime_ns) return 0;
+    struct timespec rt, mono;
+    clock_gettime(CLOCK_REALTIME, &rt);
+    clock_gettime(CLOCK_MONOTONIC, &mono);
+    int64_t rt_now = (int64_t) rt.tv_sec * 1000000000LL + rt.tv_nsec;
+    int64_t mono_now = (int64_t) mono.tv_sec * 1000000000LL + mono.tv_nsec;
+    return (jlong) ((mono_now + ((int64_t) realtime_ns - rt_now)) / 1000);
+}
+
+static void send_audio(jmethodID m, const void *data, int len, jlong sender_us, jlong play_at_us) {
+    jobject l = listener();
+    if (!l || len <= 0) return;
+    JNIEnv *env = env_for_thread();
+    if (!env) return;
+    jbyteArray arr = (*env)->NewByteArray(env, len);
+    if (!arr) { check_exception(env); return; }
+    (*env)->SetByteArrayRegion(env, arr, 0, len, (const jbyte *) data);
+    (*env)->CallVoidMethod(env, l, m, arr, sender_us, play_at_us);
+    (*env)->DeleteLocalRef(env, arr);
+    check_exception(env);
 }
 
 /* ---- ALAC --------------------------------------------------------------------------- */
@@ -206,21 +231,23 @@ static void cb_audio_process(void *cls, raop_ntp_t *ntp, audio_decode_struct *da
     (void) cls; (void) ntp;
     if (data->data_len <= 0) return;
     jlong pts = ntp_to_us(data->ntp_time_remote);
+    /* When the sender wants this sample out of the speaker, from AirPlay's clock sync. */
+    jlong play_at = realtime_ns_to_monotonic_us(data->ntp_time_local);
     switch (data->ct) {
     case 2: /* ALAC: decode here, hand PCM to the app */
         if (!g_alac || data->data[0] != 0x20) return;
         {
             int out = sizeof(g_pcm);
             alac_decode_frame(g_alac, data->data, g_pcm, &out);
-            if (out > 0) send_bytes(m_onAudioPcm, g_pcm, out, pts);
+            if (out > 0) send_audio(m_onAudioPcm, g_pcm, out, pts, play_at);
         }
         break;
     case 4: /* AAC-LC */
     case 8: /* AAC-ELD */
-        send_bytes(m_onAudioCompressed, data->data, data->data_len, pts);
+        send_audio(m_onAudioCompressed, data->data, data->data_len, pts, play_at);
         break;
     default: /* PCM */
-        send_bytes(m_onAudioPcm, data->data, data->data_len, pts);
+        send_audio(m_onAudioPcm, data->data, data->data_len, pts, play_at);
         break;
     }
 }
@@ -309,8 +336,8 @@ static int bind_listener(JNIEnv *env, jobject l) {
     M(m_onVideoReset, "onVideoReset", "()V")
     M(m_onVideoFlush, "onVideoFlush", "()V")
     M(m_onAudioFormat, "onAudioFormat", "(II)V")
-    M(m_onAudioCompressed, "onAudioCompressed", "([BJ)V")
-    M(m_onAudioPcm, "onAudioPcm", "([BJ)V")
+    M(m_onAudioCompressed, "onAudioCompressed", "([BJJ)V")
+    M(m_onAudioPcm, "onAudioPcm", "([BJJ)V")
     M(m_onAudioFlush, "onAudioFlush", "()V")
     M(m_onVolume, "onVolume", "(F)V")
     M(m_onClient, "onClient", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V")
