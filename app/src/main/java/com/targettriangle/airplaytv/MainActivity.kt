@@ -1,10 +1,10 @@
 package com.targettriangle.airplaytv
 
 import android.app.Activity
-import android.content.Context
-import android.net.wifi.WifiManager
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
-import android.util.Log
+import android.provider.Settings
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -15,23 +15,21 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 
 /**
- * Full-screen receiver. While this activity is in the foreground the TV is advertised as an
- * AirPlay target; mirrored video goes to the SurfaceView, audio to the AudioTrack.
+ * The screen. Opened by hand it shows the receiver's status; opened by [ReceiverService] when
+ * mirroring starts it shows the stream, and closes itself again when mirroring stops.
  */
-class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverListener {
+class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverUi {
     private lateinit var surfaceView: SurfaceView
     private lateinit var idle: View
     private lateinit var status: TextView
     private lateinit var title: TextView
-    private lateinit var identity: DeviceIdentity
 
-    private var video: VideoDecoder? = null
-    private var audio: AudioPlayer? = null
-    private var multicastLock: WifiManager.MulticastLock? = null
-    private var running = false
-    @Volatile private var videoW = 0
-    @Volatile private var videoH = 0
-    @Volatile private var clientName: String? = null
+    private var forStream = false
+    private var sawMirroring = false
+    private var surfaceReady = false
+    private var videoW = 0
+    private var videoH = 0
+    private var attached: ReceiverService? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,9 +39,38 @@ class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverListener {
         idle = findViewById(R.id.idle)
         status = findViewById(R.id.status)
         title = findViewById(R.id.title)
-        identity = DeviceIdentity(this)
         surfaceView.holder.addCallback(this)
+        forStream = intent.getBooleanExtra(EXTRA_FOR_STREAM, false)
+        ReceiverService.start(this)
         hideSystemUi()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_FOR_STREAM, false)) forStream = true
+    }
+
+    override fun onStart() {
+        super.onStart()
+        attach()
+    }
+
+    override fun onStop() {
+        attached?.detachUi(this)
+        attached = null
+        super.onStop()
+    }
+
+    /** The service may still be starting when the screen opens; retry until it is there. */
+    private fun attach() {
+        val s = ReceiverService.instance
+        if (s == null) {
+            surfaceView.postDelayed({ if (!isFinishing && attached == null) attach() }, 100)
+            return
+        }
+        attached = s
+        s.attachUi(this)
+        if (surfaceReady) s.attachSurface(surfaceView.holder.surface)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -57,86 +84,55 @@ class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverListener {
                 or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
     }
 
-    // ---- surface lifecycle drives the receiver -------------------------------------------
+    // ---- surface -------------------------------------------------------------------------
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        startReceiver(holder)
+        surfaceReady = true
+        attached?.attachSurface(holder.surface)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        stopReceiver()
+        surfaceReady = false
+        attached?.detachSurface()
     }
 
-    private fun startReceiver(holder: SurfaceHolder) {
-        if (running) return
-        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        multicastLock = wifi.createMulticastLock("airplay-mdns").apply {
-            setReferenceCounted(false)
-            acquire()
+    // ---- ReceiverUi (main thread) --------------------------------------------------------
+
+    override fun onState(state: ReceiverState) {
+        title.text = state.name
+        status.text = when {
+            !state.running -> getString(R.string.failed, state.error)
+            state.mirroring -> getString(R.string.connecting, state.client ?: "AirPlay")
+            state.playingAudio -> getString(R.string.playing_audio, state.client ?: "AirPlay")
+            state.client != null -> getString(R.string.connecting, state.client)
+            else -> getString(R.string.ready, state.name, localAddress() ?: "?") + overlayHint()
         }
-        video = VideoDecoder(holder.surface, ::onDecodedSize) { runOnUiThread { showIdle(false) } }
-        audio = AudioPlayer()
-        val (w, h) = displaySize()
-        val port = NativeReceiver.start(
-            name = identity.name,
-            deviceId = identity.deviceId,
-            hwAddr = identity.hwAddr,
-            keyFile = identity.keyFile,
-            width = w, height = h, fps = 60,
-            h265 = false,
-            listener = this,
-        )
-        running = port > 0
-        Log.i(TAG, "receiver start -> $port")
-        title.text = identity.name
-        status.text = if (running) {
-            getString(R.string.ready, identity.name, localAddress() ?: "?")
+        if (state.mirroring) {
+            sawMirroring = true
         } else {
-            getString(R.string.failed, port)
+            showIdle(true)
+            // Opened for a stream that has now ended: go back to whatever was on before.
+            if (forStream && sawMirroring) finish()
         }
-        showIdle(true)
     }
 
-    private fun stopReceiver() {
-        if (running) NativeReceiver.stop()
-        running = false
-        video?.release(); video = null
-        audio?.release(); audio = null
-        multicastLock?.release(); multicastLock = null
+    override fun onVideoSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        videoW = width; videoH = height
+        fitSurface()
     }
 
-    override fun onDestroy() {
-        stopReceiver()
-        super.onDestroy()
+    override fun onFirstFrame() {
+        showIdle(false)
     }
 
-    private fun displaySize(): Pair<Int, Int> {
-        // Ask senders for at most 1080p: the stream is decoded in hardware and scaled up anyway.
-        val dm = resources.displayMetrics
-        val w = maxOf(dm.widthPixels, dm.heightPixels)
-        val h = minOf(dm.widthPixels, dm.heightPixels)
-        return if (w > 1920) 1920 to 1080 else w to h
-    }
-
-    private fun localAddress(): String? = try {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .filter { it.isUp && !it.isLoopback }
-            .flatMap { it.inetAddresses.toList() }
-            .firstOrNull { it is Inet4Address }?.hostAddress
-    } catch (e: Exception) { null }
-
-    // ---- UI ------------------------------------------------------------------------------
+    private fun overlayHint(): String =
+        if (Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this)) "\n\n" + getString(R.string.overlay_hint) else ""
 
     private fun showIdle(show: Boolean) {
         idle.visibility = if (show) View.VISIBLE else View.GONE
-    }
-
-    private fun onDecodedSize(w: Int, h: Int) {
-        if (w <= 0 || h <= 0) return
-        videoW = w; videoH = h
-        runOnUiThread { fitSurface() }
     }
 
     /** Letterbox the SurfaceView to the stream's aspect ratio. */
@@ -152,67 +148,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverListener {
         surfaceView.layoutParams = lp
     }
 
-    // ---- native callbacks (native threads) -----------------------------------------------
-
-    override fun onConnections(count: Int) {
-        Log.i(TAG, "connections: $count")
-        if (count == 0) runOnUiThread {
-            status.text = getString(R.string.ready, identity.name, localAddress() ?: "?")
-            showIdle(true)
-        }
-    }
-
-    override fun onClient(name: String, model: String, deviceId: String) {
-        Log.i(TAG, "client $name ($model) $deviceId")
-        clientName = name
-        runOnUiThread { status.text = getString(R.string.connecting, name) }
-    }
-
-    override fun onVideoFormat(h265: Boolean, width: Int, height: Int) {
-        video?.setFormat(h265, width, height)
-    }
-
-    override fun onVideoFrame(data: ByteArray, ptsUs: Long) {
-        video?.submit(data, ptsUs)
-    }
-
-    override fun onVideoReset() {
-        video?.reset()
-        runOnUiThread {
-            status.text = getString(R.string.ready, identity.name, localAddress() ?: "?")
-            showIdle(true)
-        }
-    }
-
-    override fun onVideoFlush() {
-        video?.reset()
-    }
-
-    override fun onAudioFormat(ct: Int, samplesPerFrame: Int) {
-        audio?.setFormat(ct)
-        if (ct == 2) runOnUiThread {
-            // Audio-only AirPlay (music): keep the idle screen but say who is playing.
-            status.text = getString(R.string.playing_audio, clientName ?: "AirPlay")
-        }
-    }
-
-    override fun onAudioCompressed(data: ByteArray, ptsUs: Long) {
-        audio?.submitCompressed(data)
-    }
-
-    override fun onAudioPcm(data: ByteArray, ptsUs: Long) {
-        audio?.submitPcm(data)
-    }
-
-    override fun onAudioFlush() {
-        audio?.flush()
-    }
-
-    override fun onVolume(gain: Float) {
-        audio?.setVolume(gain)
-    }
+    private fun localAddress(): String? = try {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { it is Inet4Address }?.hostAddress
+    } catch (e: Exception) { null }
 
     companion object {
-        private const val TAG = "AirPlayTV"
+        const val EXTRA_FOR_STREAM = "for_stream"
     }
 }

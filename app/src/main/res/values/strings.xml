@@ -5,4 +5,6 @@
     <string name="connecting">Connecting to %1$s…</string>
     <string name="playing_audio">Playing audio from %1$s</string>
     <string name="failed">Could not start the AirPlay receiver (error %1$d). Check the network connection.</string>
+    <string name="service_running">Ready for AirPlay mirroring and audio</string>
+    <string name="overlay_hint">To open automatically when you start mirroring, allow “Display over other apps” for this app in Settings → Apps → Special app access.</string>
 </resources>

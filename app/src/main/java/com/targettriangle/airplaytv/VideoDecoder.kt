@@ -43,14 +43,15 @@ class VideoDecoder(
     }
 
     /**
-     * The sender's timestamp is ignored: TV display pipelines (MStar/MediaTek) treat buffer
-     * timestamps as presentation times, and the sender's NTP clock is far ahead of ours,
-     * which froze the picture after the first frame. Frames are stamped on arrival instead.
+     * Frames are paced by the sender's timestamps (its clock), mapped onto ours:
+     * offset = min(arrival - senderPts), i.e. the fastest network path seen. Each frame is then
+     * shown at senderPts + offset + [PLAYOUT_DELAY_NS], which absorbs Wi-Fi jitter instead of
+     * passing it on as judder. Timestamps given to the codec are in our clock, so the display
+     * never waits on a time from the sender's clock.
      */
-    @Suppress("UNUSED_PARAMETER")
     fun submit(data: ByteArray, ptsUs: Long) {
         stats.received++
-        val frame = Frame(data, System.nanoTime() / 1000)
+        val frame = Frame(data, toLocalUs(ptsUs))
         if (!queue.offer(frame)) {
             // Decoder is falling behind: drop the backlog and resume at the next key frame.
             stats.overflow += queue.size
@@ -60,8 +61,30 @@ class VideoDecoder(
         }
     }
 
+    /** For replaying buffered frames: waits for queue space instead of dropping. */
+    fun submitBlocking(data: ByteArray) {
+        stats.received++
+        // Replayed frames are old: show them as fast as they decode.
+        queue.put(Frame(data, System.nanoTime() / 1000 - PLAYOUT_DELAY_NS / 1000))
+    }
+
+    private var offsetUs = Long.MAX_VALUE
+    private var lastSenderUs = 0L
+
+    @Synchronized private fun toLocalUs(senderUs: Long): Long {
+        val nowUs = System.nanoTime() / 1000
+        if (senderUs <= 0) return nowUs
+        // A jump in the sender clock (new session, seek) restarts the mapping.
+        if (lastSenderUs != 0L && kotlin.math.abs(senderUs - lastSenderUs) > 5_000_000L) offsetUs = Long.MAX_VALUE
+        lastSenderUs = senderUs
+        val o = nowUs - senderUs
+        if (o < offsetUs) offsetUs = o
+        else offsetUs += 1 // creep forward ~60 us/s so clock drift cannot strand us in the past
+        return senderUs + offsetUs
+    }
+
     private class Stats {
-        var received = 0; var queued = 0; var noInput = 0; var skipped = 0; var overflow = 0; var rendered = 0
+        var received = 0; var queued = 0; var noInput = 0; var skipped = 0; var overflow = 0; var rendered = 0; var late = 0
         var since = System.nanoTime()
     }
     private val stats = Stats()
@@ -71,8 +94,8 @@ class VideoDecoder(
         if (now - stats.since < 2_000_000_000L) return
         with(stats) {
             Log.i(TAG, "2s: received=$received queued=$queued rendered=$rendered noInputBuffer=$noInput " +
-                    "waitingForKeyFrame=$skipped overflowDropped=$overflow")
-            received = 0; queued = 0; noInput = 0; skipped = 0; overflow = 0; rendered = 0; since = now
+                    "waitingForKeyFrame=$skipped overflowDropped=$overflow late=$late")
+            received = 0; queued = 0; noInput = 0; skipped = 0; overflow = 0; rendered = 0; late = 0; since = now
         }
     }
 
@@ -153,8 +176,11 @@ class VideoDecoder(
                 val index = c.dequeueOutputBuffer(info, 0)
                 when {
                     index >= 0 -> {
-                        // Explicit "now": never let the display wait on the buffer timestamp.
-                        c.releaseOutputBuffer(index, System.nanoTime())
+                        val now = System.nanoTime()
+                        var at = info.presentationTimeUs * 1000 + PLAYOUT_DELAY_NS
+                        if (at < now) { at = now; stats.late++ }
+                        if (at > now + MAX_WAIT_NS) at = now // mapping went wrong: never stall
+                        c.releaseOutputBuffer(index, at)
                         stats.rendered++
                         if (!renderedSinceConfigure) {
                             renderedSinceConfigure = true
@@ -228,5 +254,8 @@ class VideoDecoder(
         private const val TAG = "VideoDecoder"
         private const val QUEUE_SIZE = 30
         private const val INPUT_TIMEOUT_US = 50_000L
+        /** Jitter buffer: how far behind the fastest-arriving frame we show each frame. */
+        private const val PLAYOUT_DELAY_NS = 70_000_000L
+        private const val MAX_WAIT_NS = 500_000_000L
     }
 }
