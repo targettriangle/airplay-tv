@@ -26,6 +26,7 @@ class VideoDecoder(
     @Volatile private var resetRequested = false
     private var codec: MediaCodec? = null
     private var paramSets: ByteArray? = null
+    private var configured: Triple<Boolean, Int, Int>? = null
     private var waitForKeyFrame = true
     private var renderedSinceConfigure = false
     private val info = MediaCodec.BufferInfo()
@@ -41,12 +42,37 @@ class VideoDecoder(
         }
     }
 
+    /**
+     * The sender's timestamp is ignored: TV display pipelines (MStar/MediaTek) treat buffer
+     * timestamps as presentation times, and the sender's NTP clock is far ahead of ours,
+     * which froze the picture after the first frame. Frames are stamped on arrival instead.
+     */
+    @Suppress("UNUSED_PARAMETER")
     fun submit(data: ByteArray, ptsUs: Long) {
-        if (!queue.offer(Frame(data, ptsUs))) {
+        stats.received++
+        val frame = Frame(data, System.nanoTime() / 1000)
+        if (!queue.offer(frame)) {
             // Decoder is falling behind: drop the backlog and resume at the next key frame.
+            stats.overflow += queue.size
             queue.clear()
             synchronized(this) { waitForKeyFrame = true }
-            queue.offer(Frame(data, ptsUs))
+            queue.offer(frame)
+        }
+    }
+
+    private class Stats {
+        var received = 0; var queued = 0; var noInput = 0; var skipped = 0; var overflow = 0; var rendered = 0
+        var since = System.nanoTime()
+    }
+    private val stats = Stats()
+
+    private fun logStats() {
+        val now = System.nanoTime()
+        if (now - stats.since < 2_000_000_000L) return
+        with(stats) {
+            Log.i(TAG, "2s: received=$received queued=$queued rendered=$rendered noInputBuffer=$noInput " +
+                    "waitingForKeyFrame=$skipped overflowDropped=$overflow")
+            received = 0; queued = 0; noInput = 0; skipped = 0; overflow = 0; rendered = 0; since = now
         }
     }
 
@@ -72,6 +98,7 @@ class VideoDecoder(
                 val frame = queue.poll(20, TimeUnit.MILLISECONDS)
                 if (frame != null) decode(frame)
                 drain()
+                logStats()
             }
         } catch (_: InterruptedException) {
         } finally {
@@ -83,23 +110,25 @@ class VideoDecoder(
         val data = frame.data
         val psEnd = Nal.paramSetsEnd(data, h265)
         val isKey = psEnd > 0 || Nal.hasKeyFrame(data, h265)
-        synchronized(this) {
-            if (waitForKeyFrame && !isKey) return
-            waitForKeyFrame = false
-        }
         if (psEnd > 0) {
             val ps = data.copyOfRange(0, psEnd)
-            if (codec == null || !ps.contentEquals(paramSets)) {
-                // New stream or new resolution (rotation): start a fresh decoder.
+            // Senders repeat (slightly varying) parameter sets with every key frame; decoders take
+            // those inline. Only a new codec or size (rotation) needs a fresh decoder.
+            if (codec == null || configured != Triple(h265, width, height)) {
+                // (releaseCodec() re-arms waitForKeyFrame, so this must come before the check below.)
                 releaseCodec()
                 paramSets = ps
                 configure(ps)
             }
         }
+        synchronized(this) {
+            if (waitForKeyFrame && !isKey) { stats.skipped++; return }
+            waitForKeyFrame = false
+        }
         val c = codec ?: return
         try {
             val index = c.dequeueInputBuffer(INPUT_TIMEOUT_US)
-            if (index < 0) return // decoder busy: drop this frame
+            if (index < 0) { stats.noInput++; return } // decoder busy: drop this frame
             val buf = c.getInputBuffer(index) ?: return
             buf.clear()
             if (data.size > buf.capacity()) {
@@ -109,6 +138,7 @@ class VideoDecoder(
             }
             buf.put(data)
             c.queueInputBuffer(index, 0, data.size, frame.ptsUs, 0)
+            stats.queued++
         } catch (e: IllegalStateException) {
             Log.e(TAG, "decoder failed, resetting", e)
             releaseCodec()
@@ -123,7 +153,9 @@ class VideoDecoder(
                 val index = c.dequeueOutputBuffer(info, 0)
                 when {
                     index >= 0 -> {
-                        c.releaseOutputBuffer(index, true)
+                        // Explicit "now": never let the display wait on the buffer timestamp.
+                        c.releaseOutputBuffer(index, System.nanoTime())
+                        stats.rendered++
                         if (!renderedSinceConfigure) {
                             renderedSinceConfigure = true
                             onFirstFrame()
@@ -159,6 +191,7 @@ class VideoDecoder(
             c.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
             c.start()
             codec = c
+            configured = Triple(h265, w, h)
             renderedSinceConfigure = false
             Log.i(TAG, "configured ${c.name} $mime ${w}x$h")
             onSize(w, h)
@@ -187,6 +220,7 @@ class VideoDecoder(
         }
         codec = null
         paramSets = null
+        configured = null
         synchronized(this) { waitForKeyFrame = true }
     }
 
