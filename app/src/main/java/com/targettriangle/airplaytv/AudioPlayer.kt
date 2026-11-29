@@ -239,9 +239,14 @@ class AudioPlayer {
             if (early > EARLY_TOLERANCE_US) {
                 lateRun = 0; lateMinUs = Long.MAX_VALUE
                 try { Thread.sleep(minOf(early, 500_000L) / 1000) } catch (_: InterruptedException) { return }
+            } else if (early < -LATE_TOLERANCE_US && bufferedUs(t) > SELF_BUFFER_US) {
+                // Late because of audio we queued ourselves (senders burst at the start): skip
+                // this packet so the buffer drains, instead of making video wait for it.
+                return
             } else if (early < -LATE_TOLERANCE_US) {
-                // The TV's audio path is slower than the current delay. Only react to a sustained
-                // shortfall, then make video (and everything else) wait that much longer.
+                // Our buffer is nearly empty and audio is still late: the TV's own audio path is
+                // slower than the delay. Only react to a sustained shortfall, then make video
+                // (and everything else) wait that much longer.
                 lateMinUs = minOf(lateMinUs, -early)
                 if (++lateRun >= LATE_RUN && lateMinUs > MAX_SANE_LATE_US) {
                     // Not a slow speaker: these timestamps are off. Re-anchor audio on arrival.
@@ -260,6 +265,10 @@ class AudioPlayer {
         t.write(pcm, 0, size)
         framesWritten += size / 4
     }
+
+    /** Audio written to the track but not yet consumed by the mixer (excludes hardware latency). */
+    private fun bufferedUs(t: AudioTrack): Long =
+        (framesWritten - (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL)).coerceAtLeast(0) * 1_000_000L / RATE
 
     /** Microseconds until a sample written now reaches the speaker (includes hardware latency). */
     private fun pendingUs(t: AudioTrack): Long {
@@ -288,6 +297,8 @@ class AudioPlayer {
         private const val EARLY_TOLERANCE_US = 15_000L
         private const val LATE_TOLERANCE_US = 40_000L
         private const val LATE_RUN = 10
+        /** More of our own audio queued than this means lateness is ours to fix by skipping. */
+        private const val SELF_BUFFER_US = 40_000L
         /** More late than this is a timestamp problem, not output latency. */
         private const val MAX_SANE_LATE_US = 1_000_000L
     }

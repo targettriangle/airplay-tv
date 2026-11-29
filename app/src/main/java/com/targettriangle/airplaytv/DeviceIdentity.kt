@@ -2,7 +2,6 @@ package com.targettriangle.airplaytv
 
 import android.content.Context
 import android.os.Build
-import android.provider.Settings
 import java.security.SecureRandom
 
 /** Stable receiver identity: a random, locally administered MAC-style id and a display name. */
@@ -21,8 +20,8 @@ class DeviceIdentity(private val context: Context) {
     val deviceId: String get() = hwAddr.joinToString(":") { "%02x".format(it) }
 
     val name: String
-        get() = prefs.getString("name", null)
-            ?: Settings.Global.getString(context.contentResolver, "device_name")?.takeIf { it.isNotBlank() }
+        get() = Settings(context).name
+            ?: android.provider.Settings.Global.getString(context.contentResolver, "device_name")?.takeIf { it.isNotBlank() }
             ?: Build.MODEL
 
     val keyFile: String get() = context.filesDir.resolve("airplay.pem").absolutePath

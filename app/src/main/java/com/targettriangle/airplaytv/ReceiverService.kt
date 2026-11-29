@@ -15,7 +15,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.provider.Settings
 import android.util.Log
 import android.view.Surface
 
@@ -27,6 +26,10 @@ data class ReceiverState(
     val client: String? = null,
     val mirroring: Boolean = false,
     val playingAudio: Boolean = false,
+    /** A device is pairing: show this PIN. */
+    val pin: String? = null,
+    val nowPlaying: NowPlaying? = null,
+    val coverArt: ByteArray? = null,
 )
 
 interface ReceiverUi {
@@ -116,14 +119,18 @@ class ReceiverService : Service(), ReceiverListener {
             acquire()
         }
         audio = AudioPlayer()
-        val (w, h) = displaySize()
+        val settings = Settings(this)
+        val (w, h) = displaySize(settings.resolution)
         val port = NativeReceiver.start(
             name = identity.name,
             deviceId = identity.deviceId,
             hwAddr = identity.hwAddr,
             keyFile = identity.keyFile,
             width = w, height = h, fps = 60,
-            h265 = false,
+            h265 = settings.h265,
+            pinMode = if (settings.requirePin) 1 else 0,
+            videoCasting = settings.videoCasting,
+            language = java.util.Locale.getDefault().language,
             listener = this,
         )
         Log.i(TAG, "receiver start -> $port")
@@ -155,12 +162,26 @@ class ReceiverService : Service(), ReceiverListener {
         networkCallback = cb
     }
 
-    private fun displaySize(): Pair<Int, Int> {
-        // Ask senders for at most 1080p: decoded in hardware and scaled up anyway.
+    private fun displaySize(lines: Int): Pair<Int, Int> {
+        // Ask senders for at most the chosen size: decoded in hardware and scaled up anyway.
         val dm = resources.displayMetrics
         val w = maxOf(dm.widthPixels, dm.heightPixels)
         val h = minOf(dm.widthPixels, dm.heightPixels)
-        return if (w > 1920) 1920 to 1080 else w to h
+        val maxW = if (lines <= 720) 1280 else 1920
+        return if (w > maxW) maxW to maxW * 9 / 16 else w to h
+    }
+
+    /** Settings changed: re-advertise with the new name/options. */
+    fun restartReceiver() {
+        main.post {
+            stopReceiver()
+            startReceiver()
+        }
+    }
+
+    /** Back on the remote: drop the sender. */
+    fun disconnectClients() {
+        Thread { NativeReceiver.disconnect() }.start()
     }
 
     // ---- screen attachment ---------------------------------------------------------------
@@ -205,13 +226,15 @@ class ReceiverService : Service(), ReceiverListener {
         main.post { ui?.onState(s) }
     }
 
-    private fun openScreen() {
+    private fun openScreen() = openActivity(MainActivity::class.java)
+
+    private fun openActivity(activity: Class<*>) {
         ScreenWaker.wake(this)
-        if (Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this)) {
+        if (Build.VERSION.SDK_INT >= 29 && !android.provider.Settings.canDrawOverlays(this)) {
             Log.w(TAG, "cannot open the screen from the background: 'display over other apps' not granted")
         }
         startActivity(
-            Intent(this, MainActivity::class.java)
+            Intent(this, activity)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(MainActivity.EXTRA_FOR_STREAM, true)
         )
@@ -232,7 +255,8 @@ class ReceiverService : Service(), ReceiverListener {
         Log.i(TAG, "connections: $count")
         if (count == 0) {
             endVideo()
-            publish(state.copy(client = null, mirroring = false, playingAudio = false))
+            publish(state.copy(client = null, mirroring = false, playingAudio = false, pin = null,
+                nowPlaying = null, coverArt = null))
         }
     }
 
@@ -247,7 +271,7 @@ class ReceiverService : Service(), ReceiverListener {
             video?.setFormat(h265, width, height)
         }
         if (!state.mirroring) {
-            publish(state.copy(mirroring = true))
+            publish(state.copy(mirroring = true, pin = null))
             main.post { openScreen() }
         }
     }
@@ -264,7 +288,11 @@ class ReceiverService : Service(), ReceiverListener {
         }
     }
 
-    override fun onVideoReset() = endVideo()
+    override fun onVideoReset(type: Int) {
+        endVideo()
+        // 2: casting ended, 3: casting reached its end.
+        if (type == 2 || type == 3) main.post { Casting.controller?.stop() }
+    }
 
     override fun onVideoFlush() {
         synchronized(videoLock) { video?.reset() }
@@ -272,7 +300,7 @@ class ReceiverService : Service(), ReceiverListener {
 
     override fun onAudioFormat(ct: Int, samplesPerFrame: Int) {
         audio?.setFormat(ct)
-        publish(state.copy(playingAudio = true))
+        publish(state.copy(playingAudio = true, pin = null))
     }
 
     override fun onAudioCompressed(data: ByteArray, ptsUs: Long, playAtUs: Long) {
@@ -289,6 +317,60 @@ class ReceiverService : Service(), ReceiverListener {
 
     override fun onVolume(gain: Float) {
         audio?.setVolume(gain)
+    }
+
+    override fun onPin(pin: String) {
+        Log.i(TAG, "pairing PIN requested")
+        publish(state.copy(pin = pin))
+        main.post { openScreen() }
+        main.postDelayed({ if (state.pin == pin) publish(state.copy(pin = null)) }, 120_000)
+    }
+
+    // ---- video casting ------------------------------------------------------------------
+
+    override fun onVideoPlay(url: String, startSeconds: Float) {
+        Log.i(TAG, "cast: $url from ${startSeconds}s")
+        main.post {
+            val c = Casting.controller
+            if (c != null) {
+                c.load(url, startSeconds)
+            } else {
+                Casting.pendingUrl = url
+                Casting.pendingStart = startSeconds
+                Casting.info = null
+                openActivity(PlayerActivity::class.java)
+            }
+        }
+    }
+
+    override fun onVideoScrub(seconds: Float) {
+        main.post { Casting.controller?.seekTo(seconds) }
+    }
+
+    override fun onVideoRate(rate: Float) {
+        main.post { Casting.controller?.setPlaying(rate > 0f) }
+    }
+
+    override fun onVideoStop() {
+        main.post { Casting.controller?.stop() }
+    }
+
+    override fun onPlaylistRemove(): Float {
+        main.post { Casting.controller?.setPlaying(false) }
+        return Casting.positionSeconds
+    }
+
+    override fun playbackInfo(): DoubleArray? = Casting.info
+
+    // ---- now playing --------------------------------------------------------------------
+
+    override fun onMetadata(dmap: ByteArray) {
+        val np = try { Dmap.parse(dmap) } catch (e: Exception) { null }
+        publish(state.copy(nowPlaying = np))
+    }
+
+    override fun onCoverArt(image: ByteArray) {
+        publish(state.copy(coverArt = image.takeIf { it.isNotEmpty() }))
     }
 
     companion object {
