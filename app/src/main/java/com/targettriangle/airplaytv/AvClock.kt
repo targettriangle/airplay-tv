@@ -3,54 +3,59 @@ package com.targettriangle.airplaytv
 import kotlin.math.abs
 
 /**
- * One playout clock for audio and video. Both streams carry timestamps from the sender's clock;
- * a sample stamped `t` is presented locally at `t + offset + delay`, where
- *  - offset maps the sender clock onto ours: min(arrival - t) over video frames (the fastest
- *    network path), creeping forward slowly so clock drift cannot strand us in the past;
- *  - delay is a jitter buffer that grows when the TV's audio output needs longer than that
- *    to get a sample out of the speaker, so video waits for audio instead of running ahead.
+ * Playout clock for mirroring. Each stream (video, audio) maps its sender timestamps onto local
+ * time with its own offset, min(arrival - senderTime): senders do not reliably stamp audio and
+ * video from the same clock (a Mac's audio was ~213 s off its video), but in live mirroring
+ * both are sent as they are captured, so "fastest arrival" is a common reference.
+ * A sample is presented at senderTime + offset + delay, the same delay for both streams: a
+ * jitter buffer that grows when the TV's audio output needs more time, and shrinks again.
  * All times are microseconds; local time is System.nanoTime() / 1000.
  */
 object AvClock {
     private const val MIN_DELAY_US = 100_000L
-    private const val MAX_DELAY_US = 800_000L
+    private const val MAX_DELAY_US = 500_000L
 
-    private var offsetUs = Long.MAX_VALUE
-    private var lastSenderUs = 0L
+    private class Mapping {
+        var offsetUs = Long.MAX_VALUE
+        var lastSenderUs = 0L
+
+        fun observe(senderUs: Long, now: Long) {
+            if (senderUs <= 0) return
+            // A jump in the sender clock (new session, new stream) restarts the mapping.
+            if (lastSenderUs != 0L && abs(senderUs - lastSenderUs) > 5_000_000L) offsetUs = Long.MAX_VALUE
+            lastSenderUs = senderUs
+            val o = now - senderUs
+            // Creep forward ~60 us/s so clock drift cannot strand the mapping in the past.
+            if (o < offsetUs) offsetUs = o else offsetUs += 1
+        }
+
+        fun reset() { offsetUs = Long.MAX_VALUE; lastSenderUs = 0L }
+    }
+
+    private val video = Mapping()
+    private val audio = Mapping()
     @Volatile private var lastVideoLocalUs = 0L
     @Volatile var delayUs = MIN_DELAY_US
         private set
 
     fun nowUs() = System.nanoTime() / 1000
 
-    /** Mirroring video arrived recently: audio follows the shared video clock. */
+    /** Mirroring video arrived recently. */
     fun videoActive() = nowUs() - lastVideoLocalUs < 2_000_000L
 
-    /** Call for each video frame on arrival. */
     @Synchronized fun onVideo(senderUs: Long) {
         val now = nowUs()
         lastVideoLocalUs = now
-        observe(senderUs, now)
+        video.observe(senderUs, now)
     }
 
-    /** Call for each audio packet on arrival; only drives the mapping when there is no video. */
-    @Synchronized fun onAudio(senderUs: Long) {
-        val now = nowUs()
-        if (now - lastVideoLocalUs > 2_000_000L) observe(senderUs, now)
-    }
+    @Synchronized fun onAudio(senderUs: Long) = audio.observe(senderUs, nowUs())
 
-    private fun observe(senderUs: Long, now: Long) {
-        if (senderUs <= 0) return
-        // A jump in the sender clock (new session) restarts the mapping.
-        if (lastSenderUs != 0L && abs(senderUs - lastSenderUs) > 5_000_000L) reset()
-        lastSenderUs = senderUs
-        val o = now - senderUs
-        if (o < offsetUs) offsetUs = o else offsetUs += 1
-    }
+    @Synchronized fun videoAtUs(senderUs: Long): Long? = at(video, senderUs)
+    @Synchronized fun audioAtUs(senderUs: Long): Long? = at(audio, senderUs)
 
-    /** Local time at which a sample stamped [senderUs] should be presented, or null if unknown yet. */
-    @Synchronized fun presentAtUs(senderUs: Long): Long? =
-        if (offsetUs == Long.MAX_VALUE || senderUs <= 0) null else senderUs + offsetUs + delayUs
+    private fun at(m: Mapping, senderUs: Long): Long? =
+        if (m.offsetUs == Long.MAX_VALUE || senderUs <= 0) null else senderUs + m.offsetUs + delayUs
 
     /** Audio could not get out in time: everything waits [extraUs] longer from now on. */
     @Synchronized fun needMoreDelay(extraUs: Long) {
@@ -64,9 +69,12 @@ object AvClock {
         return true
     }
 
+    /** Audio timestamps stopped making sense (way behind): re-anchor audio on arrival. */
+    @Synchronized fun resetAudio() = audio.reset()
+
     @Synchronized fun reset() {
-        offsetUs = Long.MAX_VALUE
-        lastSenderUs = 0L
+        video.reset()
+        audio.reset()
         delayUs = MIN_DELAY_US
     }
 }

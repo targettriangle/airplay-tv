@@ -216,7 +216,7 @@ class AudioPlayer {
     private fun write(pcm: ByteArray, size: Int, timeUs: Long, absolute: Boolean) {
         ensureTrack()
         val t = track ?: return
-        val target = if (absolute) timeUs.takeIf { it > 0 } else AvClock.presentAtUs(timeUs)
+        val target = if (absolute) timeUs.takeIf { it > 0 } else AvClock.audioAtUs(timeUs)
         if (target != null && absolute) {
             val early = target - (AvClock.nowUs() + pendingUs(t))
             logAudio(target - AvClock.nowUs(), pendingUs(t))
@@ -243,7 +243,12 @@ class AudioPlayer {
                 // The TV's audio path is slower than the current delay. Only react to a sustained
                 // shortfall, then make video (and everything else) wait that much longer.
                 lateMinUs = minOf(lateMinUs, -early)
-                if (++lateRun >= LATE_RUN) {
+                if (++lateRun >= LATE_RUN && lateMinUs > MAX_SANE_LATE_US) {
+                    // Not a slow speaker: these timestamps are off. Re-anchor audio on arrival.
+                    Log.i(TAG, "audio timestamps ${lateMinUs / 1000} ms off: re-anchoring audio")
+                    AvClock.resetAudio()
+                    lateRun = 0; lateMinUs = Long.MAX_VALUE
+                } else if (lateRun >= LATE_RUN) {
                     AvClock.needMoreDelay(lateMinUs)
                     Log.i(TAG, "audio behind by ${lateMinUs / 1000} ms: A/V delay now ${AvClock.delayUs / 1000} ms")
                     lateRun = 0; lateMinUs = Long.MAX_VALUE
@@ -283,5 +288,7 @@ class AudioPlayer {
         private const val EARLY_TOLERANCE_US = 15_000L
         private const val LATE_TOLERANCE_US = 40_000L
         private const val LATE_RUN = 10
+        /** More late than this is a timestamp problem, not output latency. */
+        private const val MAX_SANE_LATE_US = 1_000_000L
     }
 }

@@ -49,7 +49,7 @@ class VideoDecoder(
     }
 
     /**
-     * Frames keep the sender's timestamp and are shown at [AvClock.presentAtUs]: paced by the
+     * Frames keep the sender's timestamp and are shown at [AvClock.videoAtUs]: paced by the
      * sender's clock (absorbing Wi-Fi jitter) and in step with the audio. The display is always
      * given a time in our own clock.
      */
@@ -114,7 +114,7 @@ class VideoDecoder(
                 if (frame != null) {
                     // Hold compressed frames until shortly before they are due, so the decoder
                     // never builds a backlog of decoded pictures waiting for their time.
-                    val due = AvClock.presentAtUs(frame.ptsUs)
+                    val due = AvClock.videoAtUs(frame.ptsUs)
                     val waitUs = if (due == null) 0L else due - AvClock.nowUs() - DECODE_LEAD_US
                     if (waitUs > 0) {
                         pending = frame
@@ -181,7 +181,7 @@ class VideoDecoder(
                 val index = c.dequeueOutputBuffer(info, 0)
                 when {
                     index >= 0 -> {
-                        val at = releaseTimeNs(AvClock.presentAtUs(info.presentationTimeUs)?.times(1000))
+                        val at = releaseTimeNs(AvClock.videoAtUs(info.presentationTimeUs)?.times(1000))
                         if (at == null) {
                             c.releaseOutputBuffer(index, false)
                             stats.dropped++
@@ -281,7 +281,8 @@ class VideoDecoder(
 
     companion object {
         private const val TAG = "VideoDecoder"
-        private const val QUEUE_SIZE = 30
+        /** ~2 s at 60 fps: enough to hold frames for the largest A/V delay without overflowing. */
+        private const val QUEUE_SIZE = 120
         private const val INPUT_TIMEOUT_US = 50_000L
         /** Feed a frame to the decoder this long before it is due on screen. */
         private const val DECODE_LEAD_US = 35_000L
