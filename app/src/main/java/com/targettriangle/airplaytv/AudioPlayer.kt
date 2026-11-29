@@ -2,6 +2,7 @@ package com.targettriangle.airplaytv
 
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -16,7 +17,7 @@ import java.util.concurrent.TimeUnit
  * already-decoded PCM. 44.1 kHz stereo 16-bit throughout.
  */
 class AudioPlayer {
-    private class Packet(val data: ByteArray, val compressed: Boolean)
+    private class Packet(val data: ByteArray, val compressed: Boolean, val senderUs: Long)
 
     private val queue = ArrayBlockingQueue<Packet>(QUEUE_SIZE)
     @Volatile private var running = true
@@ -40,8 +41,15 @@ class AudioPlayer {
         queue.clear()
     }
 
-    fun submitCompressed(data: ByteArray) = offer(Packet(data, true))
-    fun submitPcm(data: ByteArray) = offer(Packet(data, false))
+    fun submitCompressed(data: ByteArray, senderUs: Long) {
+        AvClock.onAudio(senderUs)
+        offer(Packet(data, true, senderUs))
+    }
+
+    fun submitPcm(data: ByteArray, senderUs: Long) {
+        AvClock.onAudio(senderUs)
+        offer(Packet(data, false, senderUs))
+    }
 
     fun flush() {
         queue.clear()
@@ -77,12 +85,13 @@ class AudioPlayer {
                 }
                 if (flushRequested) {
                     flushRequested = false
-                    track?.pause(); track?.flush(); track?.play()
+                    track?.release(); track = null; framesWritten = 0; lateRun = 0
+                    ensureTrack()
                     try { codec?.flush() } catch (_: Exception) {}
                 }
                 val p = queue.poll(20, TimeUnit.MILLISECONDS)
                 if (p != null) {
-                    if (p.compressed) decode(p.data) else write(p.data, p.data.size)
+                    if (p.compressed) decode(p.data, p.senderUs) else write(p.data, p.data.size, p.senderUs)
                 }
                 drain()
             }
@@ -142,7 +151,7 @@ class AudioPlayer {
         }
     }
 
-    private fun decode(data: ByteArray) {
+    private fun decode(data: ByteArray, senderUs: Long) {
         val c = codec ?: return
         try {
             val index = c.dequeueInputBuffer(10_000)
@@ -150,7 +159,7 @@ class AudioPlayer {
             val buf = c.getInputBuffer(index) ?: return
             buf.clear()
             buf.put(data)
-            c.queueInputBuffer(index, 0, data.size, 0, 0)
+            c.queueInputBuffer(index, 0, data.size, senderUs, 0)
         } catch (e: IllegalStateException) {
             Log.e(TAG, "AAC decode failed", e)
             releaseCodec()
@@ -169,7 +178,7 @@ class AudioPlayer {
                     if (pcmScratch.size < info.size) pcmScratch = ByteArray(info.size)
                     out.position(info.offset)
                     out.get(pcmScratch, 0, info.size)
-                    write(pcmScratch, info.size)
+                    write(pcmScratch, info.size, info.presentationTimeUs)
                 }
                 c.releaseOutputBuffer(index, false)
             }
@@ -178,9 +187,47 @@ class AudioPlayer {
         }
     }
 
-    private fun write(pcm: ByteArray, size: Int) {
+    private var framesWritten = 0L
+    private var lateRun = 0
+    private var lateMinUs = Long.MAX_VALUE
+    private val timestamp = AudioTimestamp()
+
+    /** Writes PCM so that it leaves the speaker at the time [AvClock] gives for [senderUs]. */
+    private fun write(pcm: ByteArray, size: Int, senderUs: Long) {
         ensureTrack()
-        track?.write(pcm, 0, size)
+        val t = track ?: return
+        val target = AvClock.presentAtUs(senderUs)
+        if (target != null) {
+            val early = target - (AvClock.nowUs() + pendingUs(t))
+            if (early > EARLY_TOLERANCE_US) {
+                lateRun = 0; lateMinUs = Long.MAX_VALUE
+                try { Thread.sleep(minOf(early, 500_000L) / 1000) } catch (_: InterruptedException) { return }
+            } else if (early < -LATE_TOLERANCE_US) {
+                // The TV's audio path is slower than the current delay. Only react to a sustained
+                // shortfall, then make video (and everything else) wait that much longer.
+                lateMinUs = minOf(lateMinUs, -early)
+                if (++lateRun >= LATE_RUN) {
+                    AvClock.needMoreDelay(lateMinUs)
+                    Log.i(TAG, "audio behind by ${lateMinUs / 1000} ms: A/V delay now ${AvClock.delayUs / 1000} ms")
+                    lateRun = 0; lateMinUs = Long.MAX_VALUE
+                }
+            } else {
+                lateRun = 0; lateMinUs = Long.MAX_VALUE
+            }
+        }
+        t.write(pcm, 0, size)
+        framesWritten += size / 4
+    }
+
+    /** Microseconds until a sample written now reaches the speaker (includes hardware latency). */
+    private fun pendingUs(t: AudioTrack): Long {
+        val now = System.nanoTime()
+        val played = if (t.getTimestamp(timestamp)) {
+            timestamp.framePosition + (now - timestamp.nanoTime) * RATE / 1_000_000_000L
+        } else {
+            t.playbackHeadPosition.toLong()
+        }
+        return (framesWritten - played).coerceAtLeast(0) * 1_000_000L / RATE
     }
 
     private fun releaseCodec() {
@@ -194,6 +241,9 @@ class AudioPlayer {
     companion object {
         private const val TAG = "AudioPlayer"
         private const val RATE = 44100
-        private const val QUEUE_SIZE = 64
+        private const val QUEUE_SIZE = 128
+        private const val EARLY_TOLERANCE_US = 15_000L
+        private const val LATE_TOLERANCE_US = 40_000L
+        private const val LATE_RUN = 10
     }
 }

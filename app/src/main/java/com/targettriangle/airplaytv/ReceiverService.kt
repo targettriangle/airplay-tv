@@ -219,6 +219,7 @@ class ReceiverService : Service(), ReceiverListener {
             gop.clear(); gopBytes = 0
             video?.reset()
         }
+        AvClock.reset()
         if (state.mirroring) publish(state.copy(mirroring = false))
     }
 
@@ -272,11 +273,11 @@ class ReceiverService : Service(), ReceiverListener {
     }
 
     override fun onAudioCompressed(data: ByteArray, ptsUs: Long) {
-        audio?.submitCompressed(data)
+        audio?.submitCompressed(data, ptsUs)
     }
 
     override fun onAudioPcm(data: ByteArray, ptsUs: Long) {
-        audio?.submitPcm(data)
+        audio?.submitPcm(data, ptsUs)
     }
 
     override fun onAudioFlush() {
