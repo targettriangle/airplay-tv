@@ -1,0 +1,198 @@
+package com.targettriangle.airplaytv
+
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.util.Log
+import android.view.Surface
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/**
+ * Decodes the mirrored H.264/H.265 stream straight onto a Surface, rendering every frame
+ * as soon as it is decoded (no clock sync: lowest latency for screen mirroring).
+ */
+class VideoDecoder(
+    private val surface: Surface,
+    private val onSize: (width: Int, height: Int) -> Unit,
+    private val onFirstFrame: () -> Unit,
+) {
+    private class Frame(val data: ByteArray, val ptsUs: Long)
+
+    private val queue = ArrayBlockingQueue<Frame>(QUEUE_SIZE)
+    @Volatile private var running = true
+    @Volatile private var h265 = false
+    @Volatile private var width = 1920
+    @Volatile private var height = 1080
+    @Volatile private var resetRequested = false
+    private var codec: MediaCodec? = null
+    private var paramSets: ByteArray? = null
+    private var waitForKeyFrame = true
+    private var renderedSinceConfigure = false
+    private val info = MediaCodec.BufferInfo()
+
+    private val thread = Thread(::loop, "video-decoder").apply { start() }
+
+    /** Codec and size as announced by the sender; the next key frame (re)configures the decoder. */
+    fun setFormat(isH265: Boolean, w: Int, h: Int) {
+        if (w > 0 && h > 0) { width = w; height = h }
+        if (isH265 != h265) {
+            h265 = isH265
+            reset()
+        }
+    }
+
+    fun submit(data: ByteArray, ptsUs: Long) {
+        if (!queue.offer(Frame(data, ptsUs))) {
+            // Decoder is falling behind: drop the backlog and resume at the next key frame.
+            queue.clear()
+            synchronized(this) { waitForKeyFrame = true }
+            queue.offer(Frame(data, ptsUs))
+        }
+    }
+
+    /** Drop the decoder; the next key frame reconfigures it. */
+    fun reset() {
+        queue.clear()
+        resetRequested = true
+    }
+
+    fun release() {
+        running = false
+        thread.interrupt()
+        thread.join(1000)
+    }
+
+    private fun loop() {
+        try {
+            while (running) {
+                if (resetRequested) {
+                    resetRequested = false
+                    releaseCodec()
+                }
+                val frame = queue.poll(20, TimeUnit.MILLISECONDS)
+                if (frame != null) decode(frame)
+                drain()
+            }
+        } catch (_: InterruptedException) {
+        } finally {
+            releaseCodec()
+        }
+    }
+
+    private fun decode(frame: Frame) {
+        val data = frame.data
+        val psEnd = Nal.paramSetsEnd(data, h265)
+        val isKey = psEnd > 0 || Nal.hasKeyFrame(data, h265)
+        synchronized(this) {
+            if (waitForKeyFrame && !isKey) return
+            waitForKeyFrame = false
+        }
+        if (psEnd > 0) {
+            val ps = data.copyOfRange(0, psEnd)
+            if (codec == null || !ps.contentEquals(paramSets)) {
+                // New stream or new resolution (rotation): start a fresh decoder.
+                releaseCodec()
+                paramSets = ps
+                configure(ps)
+            }
+        }
+        val c = codec ?: return
+        try {
+            val index = c.dequeueInputBuffer(INPUT_TIMEOUT_US)
+            if (index < 0) return // decoder busy: drop this frame
+            val buf = c.getInputBuffer(index) ?: return
+            buf.clear()
+            if (data.size > buf.capacity()) {
+                Log.w(TAG, "frame ${data.size} bytes exceeds input buffer ${buf.capacity()}")
+                c.queueInputBuffer(index, 0, 0, frame.ptsUs, 0)
+                return
+            }
+            buf.put(data)
+            c.queueInputBuffer(index, 0, data.size, frame.ptsUs, 0)
+        } catch (e: IllegalStateException) {
+            Log.e(TAG, "decoder failed, resetting", e)
+            releaseCodec()
+            synchronized(this) { waitForKeyFrame = true }
+        }
+    }
+
+    private fun drain() {
+        val c = codec ?: return
+        try {
+            while (true) {
+                val index = c.dequeueOutputBuffer(info, 0)
+                when {
+                    index >= 0 -> {
+                        c.releaseOutputBuffer(index, true)
+                        if (!renderedSinceConfigure) {
+                            renderedSinceConfigure = true
+                            onFirstFrame()
+                        }
+                    }
+                    index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> reportSize(c.outputFormat)
+                    else -> return
+                }
+            }
+        } catch (e: IllegalStateException) {
+            Log.e(TAG, "drain failed", e)
+            releaseCodec()
+            synchronized(this) { waitForKeyFrame = true }
+        }
+    }
+
+    private fun configure(ps: ByteArray) {
+        val w = width
+        val h = height
+        val mime = if (h265) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+        val format = MediaFormat.createVideoFormat(mime, w, h).apply {
+            Nal.csd(ps, h265).forEachIndexed { i, b -> setByteBuffer("csd-$i", java.nio.ByteBuffer.wrap(b)) }
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
+            setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
+            if (android.os.Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            // MediaTek / vendor low-latency hints; ignored where unsupported.
+            setInteger("vendor.low-latency.enable", 1)
+            setInteger("low-latency", 1)
+        }
+        try {
+            val c = MediaCodec.createDecoderByType(mime)
+            c.configure(format, surface, null, 0)
+            c.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            c.start()
+            codec = c
+            renderedSinceConfigure = false
+            Log.i(TAG, "configured ${c.name} $mime ${w}x$h")
+            onSize(w, h)
+        } catch (e: Exception) {
+            Log.e(TAG, "could not configure decoder", e)
+            codec = null
+        }
+    }
+
+    private fun reportSize(f: MediaFormat) {
+        var w = f.getInteger(MediaFormat.KEY_WIDTH)
+        var h = f.getInteger(MediaFormat.KEY_HEIGHT)
+        if (f.containsKey("crop-right") && f.containsKey("crop-left")) {
+            w = f.getInteger("crop-right") - f.getInteger("crop-left") + 1
+        }
+        if (f.containsKey("crop-bottom") && f.containsKey("crop-top")) {
+            h = f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1
+        }
+        onSize(w, h)
+    }
+
+    private fun releaseCodec() {
+        codec?.let {
+            try { it.stop() } catch (_: Exception) {}
+            try { it.release() } catch (_: Exception) {}
+        }
+        codec = null
+        paramSets = null
+        synchronized(this) { waitForKeyFrame = true }
+    }
+
+    companion object {
+        private const val TAG = "VideoDecoder"
+        private const val QUEUE_SIZE = 30
+        private const val INPUT_TIMEOUT_US = 50_000L
+    }
+}

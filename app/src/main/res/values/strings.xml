@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AirPlay Receiver</string>
+    <string name="ready">Ready for AirPlay\n\nOn your iPhone, iPad or Mac open Control Center → Screen Mirroring and pick “%1$s”.\n\n%2$s</string>
+    <string name="connecting">Connecting to %1$s…</string>
+    <string name="playing_audio">Playing audio from %1$s</string>
+    <string name="failed">Could not start the AirPlay receiver (error %1$d). Check the network connection.</string>
+</resources>

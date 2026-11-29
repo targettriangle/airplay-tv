@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:angle="135" android:startColor="#1E3A5F" android:endColor="#0B1A2B" />
+        </shape>
+    </item>
+    <item android:drawable="@drawable/banner_glyph" android:gravity="center" android:width="64dp" android:height="64dp" />
+</layer-list>

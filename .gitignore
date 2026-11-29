@@ -1,0 +1,7 @@
+.gradle/
+build/
+app/.cxx/
+local.properties
+*.iml
+.idea/
+native/openssl/
