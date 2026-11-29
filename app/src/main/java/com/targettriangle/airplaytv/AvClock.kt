@@ -12,7 +12,7 @@ import kotlin.math.abs
  * All times are microseconds; local time is System.nanoTime() / 1000.
  */
 object AvClock {
-    private const val MIN_DELAY_US = 70_000L
+    private const val MIN_DELAY_US = 100_000L
     private const val MAX_DELAY_US = 800_000L
 
     private var offsetUs = Long.MAX_VALUE

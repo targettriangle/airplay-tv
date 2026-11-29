@@ -179,6 +179,8 @@ class ReceiverService : Service(), ReceiverListener {
             video?.release()
             val v = VideoDecoder(
                 surface,
+                refreshRateHz = getSystemService(android.hardware.display.DisplayManager::class.java)
+                    .getDisplay(android.view.Display.DEFAULT_DISPLAY).refreshRate,
                 onSize = { w, h -> main.post { ui?.onVideoSize(w, h) } },
                 onFirstFrame = { main.post { ui?.onFirstFrame() } },
             )

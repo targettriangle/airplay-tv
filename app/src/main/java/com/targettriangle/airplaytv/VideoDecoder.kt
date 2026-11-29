@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit
  */
 class VideoDecoder(
     private val surface: Surface,
+    refreshRateHz: Float,
     private val onSize: (width: Int, height: Int) -> Unit,
     private val onFirstFrame: () -> Unit,
 ) {
@@ -30,6 +31,11 @@ class VideoDecoder(
     private var waitForKeyFrame = true
     private var renderedSinceConfigure = false
     private val info = MediaCodec.BufferInfo()
+
+    private val vsync = Vsync(refreshRateHz)
+    private var lastSlotNs = 0L
+    /** A frame taken off the queue that is not due for decoding yet. */
+    private var pending: Frame? = null
 
     private val thread = Thread(::loop, "video-decoder").apply { start() }
 
@@ -68,7 +74,7 @@ class VideoDecoder(
     }
 
     private class Stats {
-        var received = 0; var queued = 0; var noInput = 0; var skipped = 0; var overflow = 0; var rendered = 0; var late = 0
+        var received = 0; var queued = 0; var noInput = 0; var skipped = 0; var overflow = 0; var rendered = 0; var late = 0; var dropped = 0
         var since = System.nanoTime()
     }
     private val stats = Stats()
@@ -78,8 +84,8 @@ class VideoDecoder(
         if (now - stats.since < 2_000_000_000L) return
         with(stats) {
             Log.i(TAG, "2s: received=$received queued=$queued rendered=$rendered noInputBuffer=$noInput " +
-                    "waitingForKeyFrame=$skipped overflowDropped=$overflow late=$late avDelayMs=${AvClock.delayUs / 1000}")
-            received = 0; queued = 0; noInput = 0; skipped = 0; overflow = 0; rendered = 0; late = 0; since = now
+                    "waitingForKeyFrame=$skipped overflowDropped=$overflow late=$late droppedToCatchUp=$dropped avDelayMs=${AvClock.delayUs / 1000}")
+            received = 0; queued = 0; noInput = 0; skipped = 0; overflow = 0; rendered = 0; late = 0; dropped = 0; since = now
         }
     }
 
@@ -93,6 +99,7 @@ class VideoDecoder(
         running = false
         thread.interrupt()
         thread.join(1000)
+        vsync.release()
     }
 
     private fun loop() {
@@ -100,10 +107,24 @@ class VideoDecoder(
             while (running) {
                 if (resetRequested) {
                     resetRequested = false
+                    pending = null
                     releaseCodec()
                 }
-                val frame = queue.poll(20, TimeUnit.MILLISECONDS)
-                if (frame != null) decode(frame)
+                val frame = pending ?: queue.poll(4, TimeUnit.MILLISECONDS)
+                if (frame != null) {
+                    // Hold compressed frames until shortly before they are due, so the decoder
+                    // never builds a backlog of decoded pictures waiting for their time.
+                    val due = AvClock.presentAtUs(frame.ptsUs)
+                    val waitUs = if (due == null) 0L else due - AvClock.nowUs() - DECODE_LEAD_US
+                    if (waitUs > 0) {
+                        pending = frame
+                        drain()
+                        Thread.sleep(minOf(waitUs / 1000, 4L).coerceAtLeast(1L))
+                        continue
+                    }
+                    pending = null
+                    decode(frame)
+                }
                 drain()
                 logStats()
             }
@@ -160,10 +181,12 @@ class VideoDecoder(
                 val index = c.dequeueOutputBuffer(info, 0)
                 when {
                     index >= 0 -> {
-                        val now = System.nanoTime()
-                        var at = AvClock.presentAtUs(info.presentationTimeUs)?.times(1000) ?: now
-                        if (at < now) { at = now; stats.late++ }
-                        if (at > now + MAX_WAIT_NS) at = now // mapping went wrong: never stall
+                        val at = releaseTimeNs(AvClock.presentAtUs(info.presentationTimeUs)?.times(1000))
+                        if (at == null) {
+                            c.releaseOutputBuffer(index, false)
+                            stats.dropped++
+                            continue
+                        }
                         c.releaseOutputBuffer(index, at)
                         stats.rendered++
                         if (!renderedSinceConfigure) {
@@ -180,6 +203,28 @@ class VideoDecoder(
             releaseCodec()
             synchronized(this) { waitForKeyFrame = true }
         }
+    }
+
+    /**
+     * When to release a decoded frame so it appears at its own vsync: the vsync nearest its
+     * target, but always after the previous frame's. Returns null to drop the frame when it has
+     * fallen more than two refreshes behind (catching up beats a growing delay).
+     */
+    private fun releaseTimeNs(targetNs: Long?): Long? {
+        val now = System.nanoTime()
+        val period = vsync.periodNs
+        var target = targetNs ?: now
+        if (target > now + MAX_WAIT_NS) target = now // mapping went wrong: never stall
+        if (target < now) { target = now; stats.late++ }
+        val base = vsync.lastVsyncNs
+        if (base == 0L) return target
+        val wanted = base + Math.floorDiv(target - base + period / 2, period) * period
+        var slot = maxOf(wanted, base + period * ((now - base) / period + 1))
+        if (slot <= lastSlotNs) slot = lastSlotNs + period
+        if (slot - wanted > 2 * period) return null
+        lastSlotNs = slot
+        // SurfaceFlinger shows a buffer at the first vsync at or after its timestamp.
+        return slot - period * 8 / 10
     }
 
     private fun configure(ps: ByteArray) {
@@ -238,6 +283,8 @@ class VideoDecoder(
         private const val TAG = "VideoDecoder"
         private const val QUEUE_SIZE = 30
         private const val INPUT_TIMEOUT_US = 50_000L
+        /** Feed a frame to the decoder this long before it is due on screen. */
+        private const val DECODE_LEAD_US = 35_000L
         private const val MAX_WAIT_NS = 500_000_000L
     }
 }
