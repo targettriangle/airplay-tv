@@ -41,13 +41,29 @@ class MainActivity : Activity(), SurfaceHolder.Callback, ReceiverUi {
         title = findViewById(R.id.title)
         surfaceView.holder.addCallback(this)
         forStream = intent.getBooleanExtra(EXTRA_FOR_STREAM, false)
+        if (forStream) wakeForStream()
         ReceiverService.start(this)
         hideSystemUi()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_FOR_STREAM, false)) forStream = true
+        if (intent.getBooleanExtra(EXTRA_FOR_STREAM, false)) {
+            forStream = true
+            wakeForStream()
+        }
+    }
+
+    /** Show above the screensaver/lock screen and wake the TV for an incoming stream. */
+    private fun wakeForStream() {
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
+        ScreenWaker.wake(this)
     }
 
     override fun onStart() {

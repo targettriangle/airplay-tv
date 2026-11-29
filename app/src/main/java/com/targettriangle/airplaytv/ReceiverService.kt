@@ -206,6 +206,7 @@ class ReceiverService : Service(), ReceiverListener {
     }
 
     private fun openScreen() {
+        ScreenWaker.wake(this)
         if (Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this)) {
             Log.w(TAG, "cannot open the screen from the background: 'display over other apps' not granted")
         }
