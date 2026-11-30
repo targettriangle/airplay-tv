@@ -16,8 +16,8 @@ android {
         applicationId = "com.targettriangle.airplaytv"
         minSdk = 24
         targetSdk = 36
-        versionCode = 20261101
-        versionName = "2026.11.1"
+        versionCode = 20261102
+        versionName = "2026.11.2"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
         externalNativeBuild {
             cmake {
