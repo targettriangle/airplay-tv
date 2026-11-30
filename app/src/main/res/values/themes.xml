@@ -2,5 +2,19 @@
 <resources>
     <style name="Theme.AirPlayTV" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
         <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:buttonStyle">@style/TvButton</item>
+    </style>
+
+    <style name="Theme.AirPlayTV.Settings" parent="Theme.AirPlayTV">
+        <item name="android:windowBackground">@color/panel</item>
+    </style>
+
+    <style name="TvButton" parent="@android:style/Widget.Material.Button">
+        <item name="android:background">@drawable/tv_button</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:paddingStart">24dp</item>
+        <item name="android:paddingEnd">24dp</item>
+        <item name="android:minHeight">56dp</item>
+        <item name="android:stateListAnimator">@null</item>
     </style>
 </resources>

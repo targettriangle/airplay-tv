@@ -1,0 +1,61 @@
+name: CI
+
+# Debug build of every push to main, kept as an artifact for a week.
+# No pull_request trigger: the repository is public and the runners are self-hosted, so code
+# from forks must never run on them. Review a contribution, then merge it to build it.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Debug APK
+    runs-on: [self-hosted, scarface]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: NDK and CMake
+        run: |
+          sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Cache OpenSSL
+        id: openssl
+        uses: actions/cache@v4
+        with:
+          path: native/openssl
+          key: openssl-${{ hashFiles('scripts/build-openssl.sh') }}
+
+      - name: Build OpenSSL
+        if: steps.openssl.outputs.cache-hit != 'true'
+        run: scripts/build-openssl.sh
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Debug APK
+        run: ./gradlew --no-daemon --console=plain assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirror-receiver-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7

@@ -29,7 +29,11 @@ class SettingsActivity : Activity() {
             setPadding(pad * 3, pad, pad * 3, pad)
             setBackgroundColor(0xFF101418.toInt())
         }
-        setContentView(ScrollView(this).apply { addView(list) })
+        setContentView(ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(0xFF101418.toInt())
+            addView(list)
+        })
     }
 
     override fun onResume() {
@@ -87,7 +91,9 @@ class SettingsActivity : Activity() {
             textSize = 18f
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setOnClickListener { onClick() }
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = (8 * resources.displayMetrics.density).toInt()
+        })
     }
 
     private fun rename(current: String) {

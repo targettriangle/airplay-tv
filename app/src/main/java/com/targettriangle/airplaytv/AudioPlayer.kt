@@ -51,9 +51,11 @@ class AudioPlayer {
     fun submitPcm(data: ByteArray, senderUs: Long, playAtUs: Long) = submit(data, false, senderUs, playAtUs)
 
     private fun submit(data: ByteArray, compressed: Boolean, senderUs: Long, playAtUs: Long) {
-        AvClock.onAudio(senderUs)
         val absolute = playAtUs > 0 && !AvClock.videoActive()
-        offer(Packet(data, compressed, if (absolute) playAtUs else senderUs, absolute))
+        // Mirroring: senders do not reliably timestamp audio (a Mac's did not advance at all),
+        // but they send it live, as they send video. So audio plays at arrival + the same delay
+        // video gets after its fastest arrival.
+        offer(Packet(data, compressed, if (absolute) playAtUs else AvClock.nowUs(), absolute))
     }
 
     fun flush() {
@@ -202,6 +204,18 @@ class AudioPlayer {
     private val timestamp = AudioTimestamp()
     @Volatile private var overflowed = 0
     private var lastAudioLog = 0L
+    private var mirrorWritten = 0
+    private var mirrorSkipped = 0
+    private var lastMirrorLog = 0L
+
+    private fun logMirror() {
+        val now = System.nanoTime()
+        if (!BuildConfig.DEBUG || now - lastMirrorLog < 2_000_000_000L) return
+        lastMirrorLog = now
+        Log.i(TAG, "mirror audio 2s: written=$mirrorWritten skipped=$mirrorSkipped queued=${queue.size} " +
+                "gain=$gain delayMs=${AvClock.delayUs / 1000}")
+        mirrorWritten = 0; mirrorSkipped = 0
+    }
 
     private fun logAudio(aheadUs: Long, pendingUs: Long) {
         val now = System.nanoTime()
@@ -216,7 +230,7 @@ class AudioPlayer {
     private fun write(pcm: ByteArray, size: Int, timeUs: Long, absolute: Boolean) {
         ensureTrack()
         val t = track ?: return
-        val target = if (absolute) timeUs.takeIf { it > 0 } else AvClock.audioAtUs(timeUs)
+        val target = if (absolute) timeUs.takeIf { it > 0 } else timeUs + AvClock.delayUs
         if (target != null && absolute) {
             val early = target - (AvClock.nowUs() + pendingUs(t))
             logAudio(target - AvClock.nowUs(), pendingUs(t))
@@ -229,44 +243,21 @@ class AudioPlayer {
                 return
             }
         } else if (target != null) {
-            // Mirroring: only our own buffer counts. The TV's output latency (~190 ms on a
-            // Panasonic) is its A/V-sync delay matching its own picture processing, which delays
-            // the mirrored picture just as much; adding it again would put sound behind.
-            val early = target - (AvClock.nowUs() + bufferedUs(t))
-            val nowUs = AvClock.nowUs()
-            if (early < -LATE_TOLERANCE_US) lastLateUs = nowUs
-            else if (nowUs - lastLateUs > 5_000_000L && AvClock.lessDelay(20_000L)) {
-                lastLateUs = nowUs
-                Log.i(TAG, "audio keeping up: A/V delay now ${AvClock.delayUs / 1000} ms")
-            }
-            if (early > EARLY_TOLERANCE_US) {
-                lateRun = 0; lateMinUs = Long.MAX_VALUE
-                try { Thread.sleep(minOf(early, 500_000L) / 1000) } catch (_: InterruptedException) { return }
-            } else if (early < -LATE_TOLERANCE_US && bufferedUs(t) > SELF_BUFFER_US) {
-                // Late because of audio we queued ourselves (senders burst at the start): skip
-                // this packet so the buffer drains, instead of making video wait for it.
+            // Mirroring: paced by arrival time alone (target = arrival + the shared delay), with no
+            // reliance on the TV reporting how much audio it holds: on this Panasonic the
+            // playback head did not advance, so buffer-based pacing skipped all audio.
+            val wait = target - AvClock.nowUs()
+            if (wait > 2_000L) {
+                try { Thread.sleep(minOf(wait, 500_000L) / 1000) } catch (_: InterruptedException) { return }
+            } else if (-wait > MIRROR_SKIP_LATE_US) {
+                mirrorSkipped++ // far behind real time (stall or burst): drop to catch up
+                logMirror()
                 return
-            } else if (early < -LATE_TOLERANCE_US) {
-                // Our buffer is nearly empty and audio is still late: the TV's own audio path is
-                // slower than the delay. Only react to a sustained shortfall, then make video
-                // (and everything else) wait that much longer.
-                lateMinUs = minOf(lateMinUs, -early)
-                if (++lateRun >= LATE_RUN && lateMinUs > MAX_SANE_LATE_US) {
-                    // Not a slow speaker: these timestamps are off. Re-anchor audio on arrival.
-                    Log.i(TAG, "audio timestamps ${lateMinUs / 1000} ms off: re-anchoring audio")
-                    AvClock.resetAudio()
-                    lateRun = 0; lateMinUs = Long.MAX_VALUE
-                } else if (lateRun >= LATE_RUN) {
-                    AvClock.needMoreDelay(lateMinUs)
-                    Log.i(TAG, "audio behind by ${lateMinUs / 1000} ms: A/V delay now ${AvClock.delayUs / 1000} ms")
-                    lateRun = 0; lateMinUs = Long.MAX_VALUE
-                }
-            } else {
-                lateRun = 0; lateMinUs = Long.MAX_VALUE
             }
         }
         t.write(pcm, 0, size)
         framesWritten += size / 4
+        if (!absolute) { mirrorWritten++; logMirror() }
     }
 
     /** Audio written to the track but not yet consumed by the mixer (excludes hardware latency). */
@@ -300,6 +291,8 @@ class AudioPlayer {
         private const val EARLY_TOLERANCE_US = 15_000L
         private const val LATE_TOLERANCE_US = 40_000L
         private const val LATE_RUN = 10
+        /** Mirroring audio this far behind its arrival-based time is dropped. */
+        private const val MIRROR_SKIP_LATE_US = 150_000L
         /** More of our own audio queued than this means lateness is ours to fix by skipping. */
         private const val SELF_BUFFER_US = 40_000L
         /** More late than this is a timestamp problem, not output latency. */
