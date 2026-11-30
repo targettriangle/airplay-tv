@@ -26,6 +26,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("h265", false)
         set(v) = prefs.edit().putBoolean("h265", v).apply()
 
+    /** A/V sync adjustment in ms: positive delays sound, negative delays the picture. */
+    var avSyncMs: Int
+        get() = prefs.getInt("avsync", 0)
+        set(v) = prefs.edit().putInt("avsync", v).apply()
+
     /** Accept video casting (the AirPlay button in YouTube and other video apps). */
     var videoCasting: Boolean
         get() = prefs.getBoolean("casting", true)

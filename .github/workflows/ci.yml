@@ -55,6 +55,8 @@ jobs:
         run: ./gradlew --no-daemon --console=plain assembleDebug
 
       - uses: actions/upload-artifact@v4
+        # A convenience; a full storage quota must not fail the build.
+        continue-on-error: true
         with:
           name: mirror-receiver-debug
           path: app/build/outputs/apk/debug/app-debug.apk

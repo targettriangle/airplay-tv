@@ -38,6 +38,9 @@ object AvClock {
     @Volatile var delayUs = MIN_DELAY_US
         private set
 
+    /** User A/V sync adjustment: positive delays sound, negative delays the picture. */
+    @Volatile var syncOffsetUs = 0L
+
     fun nowUs() = System.nanoTime() / 1000
 
     /** Mirroring video arrived recently. */
@@ -55,7 +58,8 @@ object AvClock {
     @Synchronized fun audioAtUs(senderUs: Long): Long? = at(audio, senderUs)
 
     private fun at(m: Mapping, senderUs: Long): Long? =
-        if (m.offsetUs == Long.MAX_VALUE || senderUs <= 0) null else senderUs + m.offsetUs + delayUs
+        if (m.offsetUs == Long.MAX_VALUE || senderUs <= 0) null
+        else senderUs + m.offsetUs + delayUs + (if (m === video) maxOf(0L, -syncOffsetUs) else 0L)
 
     /** Audio could not get out in time: everything waits [extraUs] longer from now on. */
     @Synchronized fun needMoreDelay(extraUs: Long) {

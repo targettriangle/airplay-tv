@@ -134,6 +134,10 @@ class AudioPlayer {
             .build()
             .also {
                 it.setVolume(gain)
+                // Keep our own share of the output latency small and fixed: a sender's burst at
+                // session start would otherwise sit in the buffer (audio behind video) for good.
+                trackFrames = it.setBufferSizeInFrames(START_BUFFER_FRAMES)
+                underruns = it.underrunCount
                 it.play()
             }
     }
@@ -204,16 +208,29 @@ class AudioPlayer {
     private val timestamp = AudioTimestamp()
     @Volatile private var overflowed = 0
     private var lastAudioLog = 0L
+    private var trackFrames = 0
+    private var underruns = 0
     private var mirrorWritten = 0
     private var mirrorSkipped = 0
     private var lastMirrorLog = 0L
 
+    /** Grow the output buffer if the small one runs dry on this device. */
+    private fun adaptBuffer(t: AudioTrack) {
+        val u = t.underrunCount
+        if (u > underruns && trackFrames < t.bufferCapacityInFrames) {
+            trackFrames = t.setBufferSizeInFrames(trackFrames + 1024)
+            Log.i(TAG, "audio underrun: output buffer now $trackFrames frames")
+        }
+        underruns = u
+    }
+
     private fun logMirror() {
+        track?.let { adaptBuffer(it) }
         val now = System.nanoTime()
         if (!BuildConfig.DEBUG || now - lastMirrorLog < 2_000_000_000L) return
         lastMirrorLog = now
         Log.i(TAG, "mirror audio 2s: written=$mirrorWritten skipped=$mirrorSkipped queued=${queue.size} " +
-                "gain=$gain delayMs=${AvClock.delayUs / 1000}")
+                "gain=$gain delayMs=${AvClock.delayUs / 1000} bufferFrames=$trackFrames syncMs=${AvClock.syncOffsetUs / 1000}")
         mirrorWritten = 0; mirrorSkipped = 0
     }
 
@@ -230,7 +247,8 @@ class AudioPlayer {
     private fun write(pcm: ByteArray, size: Int, timeUs: Long, absolute: Boolean) {
         ensureTrack()
         val t = track ?: return
-        val target = if (absolute) timeUs.takeIf { it > 0 } else timeUs + AvClock.delayUs
+        val target = if (absolute) timeUs.takeIf { it > 0 }
+            else timeUs + AvClock.delayUs + maxOf(0L, AvClock.syncOffsetUs)
         if (target != null && absolute) {
             val early = target - (AvClock.nowUs() + pendingUs(t))
             logAudio(target - AvClock.nowUs(), pendingUs(t))
@@ -291,6 +309,8 @@ class AudioPlayer {
         private const val EARLY_TOLERANCE_US = 15_000L
         private const val LATE_TOLERANCE_US = 40_000L
         private const val LATE_RUN = 10
+        /** ~46 ms at 44.1 kHz; grows on underruns. */
+        private const val START_BUFFER_FRAMES = 2048
         /** Mirroring audio this far behind its arrival-based time is dropped. */
         private const val MIRROR_SKIP_LATE_US = 150_000L
         /** More of our own audio queued than this means lateness is ours to fix by skipping. */

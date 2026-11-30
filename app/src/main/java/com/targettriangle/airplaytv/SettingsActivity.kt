@@ -66,6 +66,7 @@ class SettingsActivity : Activity() {
         item(5, getString(R.string.setting_casting, onOff(settings.videoCasting))) {
             settings.videoCasting = !settings.videoCasting; changed()
         }
+        item(7, getString(R.string.setting_avsync, syncLabel(settings.avSyncMs))) { chooseSync() }
         item(6, getString(R.string.setting_overlay, onOff(MainActivity.canAutoOpen(this)))) {
             try {
                 startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -94,6 +95,26 @@ class SettingsActivity : Activity() {
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = (8 * resources.displayMetrics.density).toInt()
         })
+    }
+
+    private fun syncLabel(ms: Int) = when {
+        ms > 0 -> getString(R.string.sync_sound_later, ms)
+        ms < 0 -> getString(R.string.sync_picture_later, -ms)
+        else -> getString(R.string.sync_none)
+    }
+
+    private fun chooseSync() {
+        val values = (-300..300 step 25).toList()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.avsync_title)
+            .setSingleChoiceItems(values.map { syncLabel(it) }.toTypedArray(),
+                values.indexOf(settings.avSyncMs).coerceAtLeast(0)) { d, i ->
+                settings.avSyncMs = values[i]
+                AvClock.syncOffsetUs = values[i] * 1000L // live, no restart needed
+                d.dismiss()
+                render()
+            }
+            .show()
     }
 
     private fun rename(current: String) {

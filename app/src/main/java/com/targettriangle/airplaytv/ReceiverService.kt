@@ -120,6 +120,7 @@ class ReceiverService : Service(), ReceiverListener {
         }
         audio = AudioPlayer()
         val settings = Settings(this)
+        AvClock.syncOffsetUs = settings.avSyncMs * 1000L
         val (w, h) = displaySize(settings.resolution)
         val port = NativeReceiver.start(
             name = identity.name,

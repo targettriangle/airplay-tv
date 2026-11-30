@@ -25,4 +25,9 @@
     <string name="ok">OK</string>
     <string name="cancel">Cancel</string>
     <string name="privacy">Privacy: this app sends nothing anywhere. Streams go directly from your device to this TV.</string>
+    <string name="setting_avsync">Audio/video sync: %1$s</string>
+    <string name="avsync_title">If sound comes before the picture, delay the sound. If it comes after, delay the picture.</string>
+    <string name="sync_sound_later">sound %1$d ms later</string>
+    <string name="sync_picture_later">picture %1$d ms later</string>
+    <string name="sync_none">no adjustment</string>
 </resources>
