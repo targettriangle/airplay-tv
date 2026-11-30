@@ -1,0 +1,35 @@
+# Build recipe for the official F-Droid repository: submit as
+# metadata/com.targettriangle.airplaytv.yml in https://gitlab.com/fdroid/fdroiddata
+# (descriptions and images are read from fastlane/ in this repository).
+Categories:
+  - Connectivity
+  - Multimedia
+License: GPL-3.0-or-later
+AuthorName: Target Triangle
+WebSite: https://github.com/targettriangle/airplay-tv
+SourceCode: https://github.com/targettriangle/airplay-tv
+IssueTracker: https://github.com/targettriangle/airplay-tv/issues
+Changelog: https://github.com/targettriangle/airplay-tv/releases
+
+AutoName: Mirror Receiver
+
+RepoType: git
+Repo: https://github.com/targettriangle/airplay-tv.git
+
+Builds:
+  - versionName: 2026.11.2
+    versionCode: 20261102
+    commit: 2026.11.2
+    subdir: app
+    gradle:
+      - yes
+    rm:
+      - keystore/sideload.keystore
+    # Static libcrypto from the OpenSSL 3.0.15 release tarball (checksum-verified by the script).
+    prebuild: ANDROID_NDK_HOME=$$NDK$$ ../scripts/build-openssl.sh
+    ndk: r27c
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^[0-9]{4}\.[0-9]{2}\.[0-9]+$
+CurrentVersion: 2026.11.2
+CurrentVersionCode: 20261102

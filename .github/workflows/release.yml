@@ -1,7 +1,8 @@
 name: Release
 
-# Builds the signed release APK and AAB when a GitHub release is published and attaches them
-# to it. Runs on the organisation's self-hosted Linux runners (scarface).
+# Builds the signed release APK and AAB when a GitHub release is published, attaches them to
+# it, and adds the APK to our F-Droid repository (gh-pages: /fdroid/repo). Runs on the
+# organisation's self-hosted Linux runners (scarface).
 #
 # Security: this repository is public and the runners are self-hosted, so nothing here runs on
 # pull_request. Only people who can publish a release (maintainers) can start this workflow,
@@ -35,10 +36,17 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
-      - name: Version from tag
+      - name: Tag matches the version in the source
         run: |
-          if ! [[ "$TAG" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]+$ ]]; then
+          if ! [[ "$TAG" =~ ^([0-9]{4})\.([0-9]{2})\.([0-9]+)$ ]]; then
             echo "::error::tag '$TAG' is not YYYY.MM.N"; exit 1
+          fi
+          want_code=$(( 10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]} ))
+          name=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+          code=$(sed -n 's/^ *versionCode = \([0-9]*\)/\1/p' app/build.gradle.kts)
+          if [ "$name" != "$TAG" ] || [ "$code" != "$want_code" ]; then
+            echo "::error::app/build.gradle.kts has versionName '$name', versionCode '$code'; tag $TAG needs '$TAG', $want_code"
+            exit 1
           fi
           echo "VERSION=$TAG" >> "$GITHUB_ENV"
 
@@ -82,7 +90,7 @@ jobs:
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon --console=plain -PappVersionName="$VERSION" assembleRelease bundleRelease
+        run: ./gradlew --no-daemon --console=plain assembleRelease bundleRelease
 
       - name: Check signature and 16 KB alignment
         run: |
@@ -121,3 +129,70 @@ jobs:
       - name: Remove the signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
+
+  fdroid:
+    name: F-Droid repository
+    needs: build
+    runs-on: [self-hosted, scarface]
+    timeout-minutes: 30
+    # One update of the repository at a time: each run rewrites gh-pages.
+    concurrency:
+      group: fdroid-repo
+      cancel-in-progress: false
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: site
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: build-tools;36.0.0
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Download the release APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dl
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -o "dl/mirror-receiver-$TAG.apk" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/mirror-receiver-$TAG.apk"
+
+      - name: Repository signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.FDROID_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/fdroid.jks"
+
+      - name: Update the repository
+        env:
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+          FDROID: uvx --from fdroidserver==2.4.6 fdroid
+        run: FDROID_KEYSTORE="$RUNNER_TEMP/fdroid.jks" scripts/fdroid-repo.sh "dl/mirror-receiver-$TAG.apk" site
+
+      - name: Publish gh-pages
+        run: |
+          cd site
+          # One commit, force-pushed: old APKs would otherwise stay in the branch history.
+          git checkout -q --orphan pages-new
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "F-Droid repository: $TAG"
+          git push -q --force origin HEAD:gh-pages
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fdroid.jks"

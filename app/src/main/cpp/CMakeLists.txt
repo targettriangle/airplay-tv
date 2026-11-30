@@ -37,3 +37,5 @@ target_compile_options(alac PRIVATE -O2 -w)
 add_library(airplaytv SHARED jni_bridge.c)
 target_compile_options(airplaytv PRIVATE -Wall)
 target_link_libraries(airplaytv airplay alac log)
+# Reproducible builds: no random build ID in the shared library.
+target_link_options(airplaytv PRIVATE -Wl,--build-id=none)

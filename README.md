@@ -25,7 +25,14 @@ Not supported: DRM-protected video (Apple TV+, Netflix, …) and AirPlay 2 multi
 
 ## Install
 
-Download `mirror-receiver-<version>.apk` from [Releases](../../releases) and sideload it,
+**F-Droid:** add our repository to the F-Droid app (or Droid-ify, Neo Store) and install
+*Mirror Receiver* from it; updates then arrive automatically:
+
+```
+https://targettriangle.github.io/airplay-tv/fdroid/repo?fingerprint=17036622542E4D7F10FB9DBE851D80A42E002BC3EC2BF713BB26D1257E42DBE5
+```
+
+**Manually:** download `mirror-receiver-<version>.apk` from [Releases](../../releases) and sideload it,
 for example with `adb install mirror-receiver-<version>.apk`. On the TV, enable
 *Developer options → USB/network debugging* first, then run `adb connect <tv-ip>:5555`.
 
@@ -71,10 +78,24 @@ Logs: `adb logcat -s AirPlayService AirPlayNative UxPlay VideoDecoder AudioPlaye
 ## Releases
 
 Releases use calendar versions: `YYYY.MM.N`, counted per month. The tag is the version
-itself, with no `v` prefix. When a release is published on GitHub, `.github/workflows/release.yml`
-builds the APK and the Play Store bundle (AAB) on the organisation's self-hosted runners. It
-signs both with the release key from the repository secrets and attaches them, together with
-`SHA256SUMS`, to the release.
+itself, with no `v` prefix. Before tagging, set `versionName` and `versionCode` in
+`app/build.gradle.kts` (`2026.11.2` → `20261102`) and add
+`fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` (plain ASCII, max 500 bytes).
+
+When a release is published on GitHub, `.github/workflows/release.yml` checks the tag against
+that version, builds the APK and the Play Store bundle (AAB) on the organisation's self-hosted
+runners, signs both with the release key from the repository secrets and attaches them,
+together with `SHA256SUMS`, to the release. It then adds the APK to our F-Droid repository
+(`scripts/fdroid-repo.sh`, served from the `gh-pages` branch; the newest three versions are
+kept), signing the index with the repository key in `FDROID_KEYSTORE_BASE64`.
+
+## F-Droid
+
+`fastlane/` holds the store listing (descriptions, icon, banners, screenshots, changelogs)
+that F-Droid and other stores read. `fdroid/fdroiddata.yml` is the build recipe for the
+official F-Droid repository: it builds from the release tag with the NDK and
+`scripts/build-openssl.sh` and deletes the committed sideload key first. Without the release
+key environment variables, `assembleRelease` produces an unsigned APK, as F-Droid expects.
 
 ## Google Play
 

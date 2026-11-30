@@ -1,0 +1,1 @@
+Builds without Google's encrypted dependency report; F-Droid repository; store listing.
