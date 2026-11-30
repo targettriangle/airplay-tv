@@ -42,6 +42,7 @@ class AudioPlayer {
 
     fun setFormat(compressionType: Int) {
         ct = compressionType
+        resetBufferRequested = true
         formatChanged = true
         queue.clear()
     }
@@ -86,6 +87,10 @@ class AudioPlayer {
         try {
             ensureTrack()
             while (running) {
+                if (resetBufferRequested) {
+                    resetBufferRequested = false
+                    track?.let { trackFrames = it.setBufferSizeInFrames(START_BUFFER_FRAMES); underruns = it.underrunCount }
+                }
                 if (formatChanged) {
                     formatChanged = false
                     releaseCodec()
@@ -209,6 +214,7 @@ class AudioPlayer {
     @Volatile private var overflowed = 0
     private var lastAudioLog = 0L
     private var trackFrames = 0
+    @Volatile private var resetBufferRequested = false
     private var underruns = 0
     private var mirrorWritten = 0
     private var mirrorSkipped = 0
@@ -217,7 +223,10 @@ class AudioPlayer {
     /** Grow the output buffer if the small one runs dry on this device. */
     private fun adaptBuffer(t: AudioTrack) {
         val u = t.underrunCount
-        if (u > underruns && trackFrames < t.bufferCapacityInFrames) {
+        // Only underruns while audio is flowing (about 92 packets/s for 2 s) mean the buffer is
+        // too small; pauses in the sender's audio count as underruns too and must not grow it.
+        val flowing = mirrorWritten >= 150 && queue.isNotEmpty()
+        if (u > underruns && flowing && trackFrames < minOf(MAX_BUFFER_FRAMES, t.bufferCapacityInFrames)) {
             trackFrames = t.setBufferSizeInFrames(trackFrames + 1024)
             Log.i(TAG, "audio underrun: output buffer now $trackFrames frames")
         }
@@ -311,6 +320,8 @@ class AudioPlayer {
         private const val LATE_RUN = 10
         /** ~46 ms at 44.1 kHz; grows on underruns. */
         private const val START_BUFFER_FRAMES = 2048
+        /** ~93 ms: never let our own buffer add more than this to the sound's delay. */
+        private const val MAX_BUFFER_FRAMES = 4096
         /** Mirroring audio this far behind its arrival-based time is dropped. */
         private const val MIRROR_SKIP_LATE_US = 150_000L
         /** More of our own audio queued than this means lateness is ours to fix by skipping. */
