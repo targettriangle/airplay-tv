@@ -1,0 +1,26 @@
+Mirror Receiver turns an Android TV, set-top box or Android car head unit into an AirPlay receiver. iPhones, iPads and Macs on the same Wi-Fi see it in Control Center → Screen Mirroring, with no app needed on the Apple side.
+
+<b>Features</b>
+<ul>
+<li>Screen mirroring from iPhone, iPad and Mac, with sound, up to 1080p (H.264, or H.265 where the device supports it)</li>
+<li>Audio-only AirPlay from Music, Podcasts, Spotify and others, with cover art and track info on screen</li>
+<li>Video casting: the AirPlay button in YouTube plays the video directly on the receiver while the phone becomes a remote</li>
+<li>Runs as a background service: starts at boot and comes to the front, waking the screen, when a device connects</li>
+<li>Optional pairing code shown on screen before a new device may connect</li>
+<li>Adjustable audio/video sync, receiver name and resolution</li>
+<li>Works with a TV remote (D-pad) or a touchscreen</li>
+</ul>
+
+<b>Requirements</b>
+The receiver and the Apple device must be on the same network. In a car, the head unit can join the iPhone's Personal Hotspot. Android 7.0 or newer, ARM (32 or 64-bit).
+
+<b>Privacy</b>
+No accounts, ads, analytics or internet access: everything stays on your local network. Streams are not recorded or stored.
+
+<b>Limitations</b>
+Video apps that use Apple's FairPlay DRM (Netflix, Disney+, Apple TV+) cannot be cast; use screen mirroring for those, where the app allows it.
+
+<b>Development</b>
+Built on UxPlay's open-source AirPlay protocol implementation. Most of this app's own code was written with the help of an AI coding assistant (Claude) and tested on real devices.
+
+AirPlay, iPhone, iPad and Mac are trademarks of Apple Inc. This app is not affiliated with or endorsed by Apple.

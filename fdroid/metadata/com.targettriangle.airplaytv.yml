@@ -1,0 +1,13 @@
+# F-Droid metadata. Used as-is by scripts/fdroid-repo.sh for our own repository
+# (https://targettriangle.github.io/airplay-tv/fdroid/repo); the build recipe for the official
+# F-Droid repository is in fdroid/fdroiddata.yml. Descriptions and images: fastlane/.
+Categories:
+  - Connectivity
+  - Multimedia
+License: GPL-3.0-or-later
+WebSite: https://github.com/targettriangle/airplay-tv
+SourceCode: https://github.com/targettriangle/airplay-tv
+IssueTracker: https://github.com/targettriangle/airplay-tv/issues
+Changelog: https://github.com/targettriangle/airplay-tv/releases
+
+AutoName: Mirror Receiver

@@ -1,0 +1,1 @@
+First release: AirPlay screen mirroring, audio and YouTube video casting for Android TV and head units; pairing code; A/V sync setting; starts at boot.
